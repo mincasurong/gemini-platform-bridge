@@ -4,6 +4,13 @@ All notable changes to `gemini-platform-bridge` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Explicit Gemini Context Caching (`cachedContents`)**: Automatic & configurable prefix caching (`src/protocols/context-cache.ts`) for large repeated system instructions and tool declarations (`>= 2,048` estimated tokens) across OpenAI, Anthropic, and Gemini wire adapters, slashing multi-turn agent input token costs by up to 90% with automatic negative-cache fallback.
+- **Adaptive Multi-Pool Circuit Breaker**: Configurable fallback model pool (`--fallback-models` / `GPB_FALLBACK_MODELS`) and per-model `closed -> open -> half-open` circuit breaking on transient `429` / `503` errors (`src/core/telemetry.ts`).
+- **Usage, 90% Cache-Savings & `RSI-Galaxy` Fixed Main Loop Telemetry (`GET /v1/usage` & `gpb doctor`)**: Real-time token consumption, cached token savings in USD, per-model circuit breaker health, and `RSI-Galaxy` (`Prompt / Plan / Tool / Memory / Compact`) module activation counters.
+
 ## [0.1.1] - 2026-12-26
 
 ### Added

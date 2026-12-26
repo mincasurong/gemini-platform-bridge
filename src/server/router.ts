@@ -4,6 +4,7 @@ import { type CatalogModel, getMergedCatalog, resolveModel } from "../catalog/pu
 import type { BridgeConfig } from "../core/config.js";
 import { formatSafeError, redactSecrets } from "../core/dlp.js";
 import { createLogger, type StructuredLogger } from "../core/logger.js";
+import type { UsageTelemetrySnapshot } from "../core/telemetry.js";
 import { assertLoopbackHost, ValidationError } from "../core/validation.js";
 import {
   anthropicMessagesToGeminiRequest,
@@ -443,6 +444,7 @@ export interface RunningBridgeServer {
   server: http.Server;
   getCatalog(): readonly CatalogModel[];
   setCatalog(catalog: readonly CatalogModel[]): void;
+  getUsageSnapshot(): UsageTelemetrySnapshot;
   close(): Promise<void>;
 }
 
@@ -513,6 +515,8 @@ export function createBridgeRequestHandler(options: {
 
       if (method === "GET" && pathname === "/v1/models") {
         sendJson(res, 200, buildOpenAiModelsList(catalog), requestId);
+      } else if (method === "GET" && pathname === "/v1/usage") {
+        sendJson(res, 200, client.telemetry.getSnapshot(), requestId);
       } else if (method === "POST" && pathname === "/v1/chat/completions") {
         await handleOpenAiChatRoute(req, res, routeCtx);
       } else if (method === "POST" && pathname === "/v1/responses") {
@@ -580,6 +584,7 @@ export async function startBridgeServer(
     options.platformClient ??
     new PlatformClient({
       config: options.config,
+      catalog: currentCatalog,
       ...options.platformClientOptions,
     });
 
@@ -624,6 +629,9 @@ export async function startBridgeServer(
     },
     setCatalog(next: readonly CatalogModel[]): void {
       currentCatalog = next;
+    },
+    getUsageSnapshot(): UsageTelemetrySnapshot {
+      return client.telemetry.getSnapshot();
     },
     close(): Promise<void> {
       return new Promise((resolve, reject) => {

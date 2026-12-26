@@ -21,6 +21,11 @@ export interface BridgeConfig {
   impersonateServiceAccount?: string;
   saKeyPath?: string;
   promptCacheTtl: PromptCacheTtl;
+  geminiContextCache?: boolean;
+  minCacheTokens?: number;
+  fallbackModels?: string[];
+  circuitBreakerThreshold?: number;
+  circuitBreakerCooldownMs?: number;
   trackingId?: string;
   port: number;
 }
@@ -90,6 +95,58 @@ function parsePort(value: unknown, fallback: number): number {
   return num;
 }
 
+function parseBooleanOption(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed === "true" || trimmed === "1" || trimmed === "on" || trimmed === "yes") {
+      return true;
+    }
+    if (trimmed === "false" || trimmed === "0" || trimmed === "off" || trimmed === "no") {
+      return false;
+    }
+  }
+  return undefined;
+}
+
+function parsePositiveIntOption(value: unknown): number | undefined {
+  if (value === undefined || value === "") {
+    return undefined;
+  }
+  const num = typeof value === "number" ? value : Number(String(value).trim());
+  if (!Number.isInteger(num) || num < 1) {
+    throw new Error(`Expected positive integer, received "${String(value)}".`);
+  }
+  return num;
+}
+
+function parseFallbackModelsOption(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => validateModelId(v));
+    return items.length > 0 ? items : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === "none" || trimmed === "off") {
+      return undefined;
+    }
+    const items = trimmed
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => validateModelId(s));
+    return items.length > 0 ? items : undefined;
+  }
+  return undefined;
+}
+
 export interface LoadConfigOptions {
   configDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -144,6 +201,28 @@ export function loadConfig(options: LoadConfigOptions = {}): BridgeConfig {
     env.GPB_TRACKING_ID ??
     (typeof fileData.trackingId === "string" ? fileData.trackingId : undefined);
 
+  const geminiContextCache = parseBooleanOption(
+    overrides.geminiContextCache ?? env.GPB_GEMINI_CACHE ?? fileData.geminiContextCache
+  );
+
+  const minCacheTokens = parsePositiveIntOption(
+    overrides.minCacheTokens ?? env.GPB_MIN_CACHE_TOKENS ?? fileData.minCacheTokens
+  );
+
+  const fallbackModels = parseFallbackModelsOption(
+    overrides.fallbackModels ?? env.GPB_FALLBACK_MODELS ?? fileData.fallbackModels
+  );
+
+  const circuitBreakerThreshold = parsePositiveIntOption(
+    overrides.circuitBreakerThreshold ?? env.GPB_CB_THRESHOLD ?? fileData.circuitBreakerThreshold
+  );
+
+  const circuitBreakerCooldownMs = parsePositiveIntOption(
+    overrides.circuitBreakerCooldownMs ??
+      env.GPB_CB_COOLDOWN_MS ??
+      fileData.circuitBreakerCooldownMs
+  );
+
   const port = parsePort(
     overrides.port ?? env.GPB_PORT ?? fileData.port,
     DEFAULT_CONFIG.port
@@ -167,6 +246,21 @@ export function loadConfig(options: LoadConfigOptions = {}): BridgeConfig {
   }
   if (rawTrackingId && rawTrackingId.trim()) {
     resolved.trackingId = validateTrackingId(rawTrackingId);
+  }
+  if (geminiContextCache !== undefined) {
+    resolved.geminiContextCache = geminiContextCache;
+  }
+  if (minCacheTokens !== undefined) {
+    resolved.minCacheTokens = minCacheTokens;
+  }
+  if (fallbackModels !== undefined) {
+    resolved.fallbackModels = fallbackModels;
+  }
+  if (circuitBreakerThreshold !== undefined) {
+    resolved.circuitBreakerThreshold = circuitBreakerThreshold;
+  }
+  if (circuitBreakerCooldownMs !== undefined) {
+    resolved.circuitBreakerCooldownMs = circuitBreakerCooldownMs;
   }
 
   return resolved;

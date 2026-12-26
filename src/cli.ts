@@ -12,6 +12,7 @@ import {
   getPlatformHost,
   validateAuthMode,
   validateLocation,
+  validateModelId,
   validateProjectId,
   validatePromptCacheTtl,
   validateServiceAccountEmail,
@@ -22,6 +23,7 @@ import {
   isSupportedHarness,
   SUPPORTED_HARNESSES,
 } from "./harnesses/config-generators.js";
+import { DEFAULT_MIN_CACHE_TOKENS } from "./protocols/context-cache.js";
 import { PACKAGE_VERSION } from "./protocols/platform-client.js";
 import { startBridgeServer } from "./server/router.js";
 
@@ -32,6 +34,9 @@ interface CliFlags {
   impersonateServiceAccount?: string;
   saKeyPath?: string;
   promptCacheTtl?: BridgeConfig["promptCacheTtl"];
+  geminiContextCache?: boolean;
+  minCacheTokens?: number;
+  fallbackModels?: string[];
   trackingId?: string;
   port?: number;
   host?: string;
@@ -89,6 +94,37 @@ export function parseCliArgs(argv: string[]): { command: string; positionals: st
       case "--cache-ttl":
         flags.promptCacheTtl = validatePromptCacheTtl(takeValue());
         break;
+      case "--gemini-cache": {
+        const val = takeValue().trim().toLowerCase();
+        if (val === "on" || val === "true" || val === "1") {
+          flags.geminiContextCache = true;
+        } else if (val === "off" || val === "false" || val === "0") {
+          flags.geminiContextCache = false;
+        } else {
+          throw new Error('--gemini-cache expects "on" or "off".');
+        }
+        break;
+      }
+      case "--min-cache-tokens": {
+        const num = Number(takeValue());
+        if (!Number.isInteger(num) || num < 256) {
+          throw new Error("--min-cache-tokens must be an integer >= 256.");
+        }
+        flags.minCacheTokens = num;
+        break;
+      }
+      case "--fallback-models": {
+        const raw = takeValue();
+        flags.fallbackModels =
+          raw === "none" || raw === "off"
+            ? []
+            : raw
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .map((s) => validateModelId(s));
+        break;
+      }
       case "--tracking-id":
         flags.trackingId = validateTrackingId(takeValue());
         break;
@@ -143,6 +179,11 @@ function buildConfigFromFlags(flags: CliFlags): BridgeConfig {
         : {}),
       ...(flags.saKeyPath !== undefined ? { saKeyPath: flags.saKeyPath } : {}),
       ...(flags.promptCacheTtl !== undefined ? { promptCacheTtl: flags.promptCacheTtl } : {}),
+      ...(flags.geminiContextCache !== undefined
+        ? { geminiContextCache: flags.geminiContextCache }
+        : {}),
+      ...(flags.minCacheTokens !== undefined ? { minCacheTokens: flags.minCacheTokens } : {}),
+      ...(flags.fallbackModels !== undefined ? { fallbackModels: flags.fallbackModels } : {}),
       ...(flags.trackingId !== undefined ? { trackingId: flags.trackingId } : {}),
       ...(flags.port !== undefined ? { port: flags.port } : {}),
     },
@@ -169,7 +210,10 @@ Global Options:
   --auth <mode>           Fail-closed auth mode: adc | impersonate | sa-key
   --impersonate-sa <sa>   Target Service Account email for --auth impersonate
   --sa-key <path>         Path to Service Account JSON key for --auth sa-key
-  --cache-ttl <ttl>       Anthropic prompt cache TTL: 5m | 1h | off
+  --cache-ttl <ttl>       Prompt & context cache TTL: 5m | 1h | off
+  --gemini-cache <on|off> Explicit Gemini cachedContents prefix caching (>=2,048 tokens)
+  --min-cache-tokens <n>  Minimum prefix token threshold for cachedContents (default: 2048)
+  --fallback-models <ids> Comma-separated fallback model pool on transient 429/503
   --tracking-id <id>      Optional Usage Attribution Tracking ID
   --port <num>            Loopback port for serve (default: 8787)
   --discover              Query live Model garden publisher models from your GCP project
@@ -276,15 +320,26 @@ async function runServe(flags: CliFlags): Promise<void> {
         authMode: config.authMode,
         authSource: authClient.sourceDescription,
         promptCacheTtl: config.promptCacheTtl,
+        geminiContextCache:
+          config.promptCacheTtl !== "off" && config.geminiContextCache !== false,
+        minCacheTokens: config.minCacheTokens ?? DEFAULT_MIN_CACHE_TOKENS,
+        fallbackModels: config.fallbackModels ?? [],
         trackingId: config.trackingId ?? null,
       })
     );
   } else {
+    const geminiCacheActive =
+      config.promptCacheTtl !== "off" && config.geminiContextCache !== false;
     console.log(`gemini-platform-bridge v${PACKAGE_VERSION} listening on ${running.baseUrl}`);
     console.log(`  Gemini platform host: https://${getPlatformHost(config.location)}`);
     console.log(`  Project / Location:   ${config.projectId} / ${config.location}`);
     console.log(`  Auth mode:            ${config.authMode} (${authClient.sourceDescription})`);
-    console.log(`  Prompt cache TTL:     ${config.promptCacheTtl}`);
+    console.log(
+      `  Cache TTL / Gemini:   ${config.promptCacheTtl} (cachedContents: ${geminiCacheActive ? `enabled >=${config.minCacheTokens ?? DEFAULT_MIN_CACHE_TOKENS} tok` : "off"})`
+    );
+    if (config.fallbackModels && config.fallbackModels.length > 0) {
+      console.log(`  Fallback pool (429):  ${config.fallbackModels.join(" -> ")}`);
+    }
     if (config.trackingId) {
       console.log(`  Tracking ID:          ${config.trackingId}`);
     }
@@ -334,6 +389,10 @@ async function runDoctor(flags: CliFlags): Promise<void> {
     errorDetail = formatSafeError(err);
   }
 
+  const geminiCacheEnabled =
+    config.promptCacheTtl !== "off" && config.geminiContextCache !== false;
+  const minCacheTokens = config.minCacheTokens ?? DEFAULT_MIN_CACHE_TOKENS;
+
   const report = {
     version: PACKAGE_VERSION,
     configFile: getConfigFilePath(),
@@ -346,6 +405,20 @@ async function runDoctor(flags: CliFlags): Promise<void> {
     tokenObtained,
     adcFileDetected: adcPath ?? null,
     promptCacheTtl: config.promptCacheTtl,
+    contextCache: {
+      enabled: geminiCacheEnabled,
+      minCacheTokens,
+      discountRatio: 0.9,
+      endpoint: config.projectId
+        ? `https://${host}/v1/projects/${config.projectId}/locations/${config.location}/cachedContents`
+        : null,
+    },
+    circuitBreaker: {
+      failureThreshold: config.circuitBreakerThreshold ?? 2,
+      cooldownMs: config.circuitBreakerCooldownMs ?? 30_000,
+      fallbackModels: config.fallbackModels ?? [],
+    },
+    usageEndpoint: `http://127.0.0.1:${config.port}/v1/usage`,
     trackingId: config.trackingId ?? null,
     ...(errorDetail ? { error: errorDetail } : {}),
   };
@@ -361,6 +434,13 @@ async function runDoctor(flags: CliFlags): Promise<void> {
     console.log(`  Auth Status:      ${report.authStatus.toUpperCase()}${authSource ? ` (${authSource})` : ""}`);
     console.log(`  OAuth Token:      ${tokenObtained ? "acquired successfully" : "NOT acquired"}`);
     console.log(`  Prompt Cache TTL: ${report.promptCacheTtl}`);
+    console.log(
+      `  Context Caching:  ${geminiCacheEnabled ? `ENABLED (cachedContents >= ${minCacheTokens} tokens, up to 90% input savings)` : "DISABLED"}`
+    );
+    console.log(
+      `  Circuit Breaker:  threshold=${report.circuitBreaker.failureThreshold}, cooldown=${report.circuitBreaker.cooldownMs}ms, fallbacks=${report.circuitBreaker.fallbackModels.length > 0 ? report.circuitBreaker.fallbackModels.join(",") : "(none)"}`
+    );
+    console.log(`  Telemetry Route:  GET ${report.usageEndpoint}`);
     console.log(`  Tracking ID:      ${report.trackingId ?? "(none)"}`);
     if (errorDetail) {
       console.error(`  Error:            ${errorDetail}`);

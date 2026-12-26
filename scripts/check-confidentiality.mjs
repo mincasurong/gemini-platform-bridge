@@ -48,6 +48,7 @@ const ALLOWED_NON_MODEL_TOKENS = new Set([
   "gemini-schema",
   "gemini-schema.ts",
   "gemini-schema.js",
+  "gemini-cache",
   "gemini-api",
 ]);
 

@@ -80,7 +80,7 @@ flowchart TB
 
 ## Why Engineers Choose `gemini-platform-bridge`
 
-- **Built for Google Cloud Pay-as-you-go**: Start immediately on standard **Pay-as-you-go** GCP billing with zero upfront Provisioned Throughput commitment. Implements Google Cloud's recommended **truncated exponential backoff with full jitter** on transient Pay-as-you-go `429 RESOURCE_EXHAUSTED` / `503` bursts, plus `x-goog-user-project` and Usage Attribution Tracking IDs (`x-goog-api-client`) for clean team cost visibility.
+- **Built for Google Cloud Pay-as-you-go & 90% Context-Cache Savings**: Start immediately on standard **Pay-as-you-go** GCP billing with zero upfront Provisioned Throughput commitment. Automatically caches large repeated system instructions and tool schemas (`>= 2,048` tokens) via official Gemini platform **`cachedContents`** (up to **90% input token savings**), implements **truncated exponential backoff with full jitter** + **adaptive multi-pool circuit breaking** (`--fallback-models`) on transient `429 RESOURCE_EXHAUSTED` / `503` bursts, and exposes live token/cost-savings & `RSI-Galaxy` `Fixed Main Loop` telemetry on **`GET /v1/usage`** and **`gpb doctor`**.
 - **Automatic Model Cards & Frontier Model Support (Zero Hardcoding)**: Ships curated **public GA** model cards out of the box and automatically discovers every additional GA, preview, or frontier multimodal Model garden model enabled on your own GCP project via **`gpb models --discover`**, **`gpb serve --discover-models`**, Pi's native **`refreshModels`**, and user-local **`~/.gemini-platform-bridge/models.json`**.
 - **Fail-Closed 3-Mode Explicit Auth (`adc` | `impersonate` | `sa-key`)**: Choose your exact credential strategy. If the selected mode fails or its credential source is missing, requests stop immediately with a remediation hint — never silently falling back to an unintended Google account.
 - **Zero Credential Env Leakage**: Credentials are loaded in memory via `google-auth-library` with a SHA-256 cached token pool. `process.env.GOOGLE_APPLICATION_CREDENTIALS` is never mutated, so child shells spawned by coding agents never inherit credential paths.
@@ -124,6 +124,7 @@ All API routes require the per-session ephemeral token (`gpb_...`) via `Authoriz
 | `GET /v1/models` | OpenAI Models List | All OpenAI-compatible harnesses | Merged public GA + user-local catalog |
 | `POST /v1/messages` | Anthropic Messages API (SSE + JSON, `5m`/`1h`/`off` cache TTL) | Claude Code, Anthropic SDK | Anthropic `:rawPredict` / `:streamRawPredict` or Gemini translation |
 | `POST /v1/models/:model:generateContent`<br>`POST /v1beta/models/:model:generateContent`<br>`POST /v1/models/:model:streamGenerateContent`<br>`POST /v1beta/models/:model:streamGenerateContent` | Gemini Developer API | `@google/genai`, `google-genai`, Gemini SDKs | `:generateContent` / `:streamGenerateContent?alt=sse` |
+| `GET /v1/usage` | Token, 90% Cache-Savings & Circuit-Breaker Telemetry | SWE / MLE / FinOps dashboards & `gpb doctor` | Local `cachedContents` + multi-pool circuit state |
 | `GET /health` | Liveness probe (zero secrets exposed) | Local scripts & health checks | Local loopback health status |
 
 ---

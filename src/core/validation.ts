@@ -209,6 +209,35 @@ export function buildOpenAiMaasUrl(params: {
   return validatePlatformUrl(raw).toString();
 }
 
+export function buildPublisherModelResourceName(params: {
+  projectId: string;
+  location: string;
+  publisher: string;
+  modelId: string;
+}): string {
+  const projectId = validateProjectId(params.projectId);
+  const location = validateLocation(params.location);
+  const publisher = validatePublisher(params.publisher);
+  const validatedModel = validateModelId(params.modelId);
+  const modelSegment = validatedModel.includes("/")
+    ? validatedModel.split("/")[1]!
+    : validatedModel;
+  return `projects/${projectId}/locations/${location}/publishers/${publisher}/models/${modelSegment}`;
+}
+
+export function buildCachedContentsUrl(params: {
+  projectId: string;
+  location: string;
+  apiVersion?: "v1" | "v1beta1";
+}): string {
+  const projectId = validateProjectId(params.projectId);
+  const location = validateLocation(params.location);
+  const apiVersion = params.apiVersion ?? "v1";
+  const host = getPlatformHost(location);
+  const raw = `https://${host}/${apiVersion}/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/cachedContents`;
+  return validatePlatformUrl(raw).toString();
+}
+
 export function buildPublisherModelsListUrl(params: {
   location: string;
   publisher: string;

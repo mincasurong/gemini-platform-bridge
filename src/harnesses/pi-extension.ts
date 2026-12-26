@@ -13,11 +13,13 @@ import { formatSafeError } from "../core/dlp.js";
 import {
   validateAuthMode,
   validateLocation,
+  validateModelId,
   validateProjectId,
   validatePromptCacheTtl,
   validateServiceAccountEmail,
   validateTrackingId,
 } from "../core/validation.js";
+import { DEFAULT_MIN_CACHE_TOKENS } from "../protocols/context-cache.js";
 import { type RunningBridgeServer, startBridgeServer } from "../server/router.js";
 
 /**
@@ -53,6 +55,9 @@ export interface ParsedSetupFlags {
   impersonateServiceAccount?: string;
   saKeyPath?: string;
   promptCacheTtl?: BridgeConfig["promptCacheTtl"];
+  geminiContextCache?: boolean;
+  fallbackModels?: string[];
+  clearFallbackModels?: boolean;
   trackingId?: string;
   clearTrackingId?: boolean;
   discover?: boolean;
@@ -110,6 +115,32 @@ export function parseGcpSetupArgs(args: string): ParsedSetupFlags {
         out.promptCacheTtl = validatePromptCacheTtl(nextValue());
         out.hasAnyFlag = true;
         break;
+      case "--gemini-cache": {
+        const val = nextValue().trim().toLowerCase();
+        if (val === "on" || val === "true") {
+          out.geminiContextCache = true;
+        } else if (val === "off" || val === "false") {
+          out.geminiContextCache = false;
+        } else {
+          throw new Error('--gemini-cache expects "on" or "off".');
+        }
+        out.hasAnyFlag = true;
+        break;
+      }
+      case "--fallback-models": {
+        const val = nextValue().trim();
+        if (val === "none" || val === "off") {
+          out.clearFallbackModels = true;
+        } else {
+          out.fallbackModels = val
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => validateModelId(s));
+        }
+        out.hasAnyFlag = true;
+        break;
+      }
       case "--tracking-id": {
         const val = nextValue();
         if (val === "none" || val === "off") {
@@ -130,7 +161,7 @@ export function parseGcpSetupArgs(args: string): ParsedSetupFlags {
         break;
       default:
         throw new Error(
-          `Unknown flag "${token}". Supported: --project, --location, --auth, --impersonate-sa, --sa-key, --cache-ttl, --tracking-id, --discover, --reset.`
+          `Unknown flag "${token}". Supported: --project, --location, --auth, --impersonate-sa, --sa-key, --cache-ttl, --gemini-cache, --fallback-models, --tracking-id, --discover, --reset.`
         );
     }
   }
@@ -157,12 +188,19 @@ export function buildConfigUpdatesFromFlags(parsed: ParsedSetupFlags): Partial<B
   }
   if (parsed.saKeyPath !== undefined) next.saKeyPath = parsed.saKeyPath;
   if (parsed.promptCacheTtl !== undefined) next.promptCacheTtl = parsed.promptCacheTtl;
+  if (parsed.geminiContextCache !== undefined) {
+    next.geminiContextCache = parsed.geminiContextCache;
+  }
+  if (parsed.clearFallbackModels) next.fallbackModels = undefined;
+  if (parsed.fallbackModels !== undefined) next.fallbackModels = parsed.fallbackModels;
   if (parsed.clearTrackingId) next.trackingId = undefined;
   if (parsed.trackingId !== undefined) next.trackingId = parsed.trackingId;
   return next;
 }
 
 export function formatSetupSummary(config: BridgeConfig): string {
+  const geminiCacheActive =
+    config.promptCacheTtl !== "off" && config.geminiContextCache !== false;
   const lines = [
     "Google Cloud Gemini platform configuration:",
     `  Project:     ${config.projectId ?? "(not set)"}`,
@@ -174,7 +212,8 @@ export function formatSetupSummary(config: BridgeConfig): string {
     ...(config.authMode === "sa-key"
       ? [`  SA Key Path: ${config.saKeyPath ?? "(not set)"}`]
       : []),
-    `  Cache TTL:   ${config.promptCacheTtl}`,
+    `  Cache TTL:   ${config.promptCacheTtl} (cachedContents: ${geminiCacheActive ? `on >=${config.minCacheTokens ?? DEFAULT_MIN_CACHE_TOKENS} tok` : "off"})`,
+    `  Fallbacks:   ${config.fallbackModels?.length ? config.fallbackModels.join(" -> ") : "(none)"}`,
     `  Tracking ID: ${config.trackingId ?? "(none)"}`,
   ];
   return lines.join("\n");
