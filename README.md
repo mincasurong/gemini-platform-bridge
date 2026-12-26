@@ -22,32 +22,49 @@ Connect **Pi**, **Claude Code**, **Codex**, **OpenCode**, **OMO**, **Hermes**, *
 
 ## Architecture
 
-```text
-  Coding Harnesses & SDKs (Pi, Claude Code, Codex, OpenCode, OMO, Hermes, Python/TS SDKs)
-                                        │
-        127.0.0.1 loopback + CSPRNG bearer token (crypto.timingSafeEqual) + X-Request-Id
-                                        ▼
-  ┌──────────────────────────────────────────────────────────────────────────────────────┐
-  │                        gemini-platform-bridge (`gpb serve`)                          │
-  │  ┌──────────────────────┐ ┌────────────────────────┐ ┌────────────────────────────┐  │
-  │  │ OpenAI Adapter       │ │ Anthropic Adapter      │ │ Gemini Developer Adapter   │  │
-  │  │ /v1/chat/completions │ │ /v1/messages           │ │ /v1 & /v1beta/models/*     │  │
-  │  │ /v1/responses        │ │ 5m / 1h / off cache    │ │ :generateContent           │  │
-  │  │ /v1/images/gen       │ │ Claude or Gemini SSE   │ │ :streamGenerateContent     │  │
-  │  └──────────┬───────────┘ └───────────┬────────────┘ └─────────────┬──────────────┘  │
-  │             └─────────────────────────┼────────────────────────────┘                 │
-  │                                       ▼                                              │
-  │  Core Security & Reliability Engine:                                                 │
-  │   • Strict identifier & URL.hostname allowlist (aiplatform.googleapis.com only)      │
-  │   • Fail-closed 3-mode IAM Auth (adc | impersonate | sa-key) + SHA-256 token pool    │
-  │   • Truncated exponential backoff + full jitter on HTTP 429 / 503 (+ Retry-After)    │
-  │   • Turn-alternation merger + JSON Schema sanitizer + DLP secret redaction           │
-  └───────────────────────────────────────┬──────────────────────────────────────────────┘
-                                          │ HTTPS + OAuth2 Bearer + x-goog-user-project
-                                          │       + x-goog-api-client (Tracking ID)
-                                          ▼
-          Google Cloud Gemini platform API (https://[region-]aiplatform.googleapis.com)
-                     (Compatible with VPC Service Controls & Model Armor)
+```mermaid
+flowchart TB
+    subgraph Clients["Coding Harnesses & SDKs"]
+        direction LR
+        C1["Pi Native Extension<br/>(/gcp-setup)"]
+        C2["Claude Code<br/>Anthropic SDK"]
+        C3["Codex / OpenCode / OMO<br/>Hermes / Cline / Roo"]
+        C4["OpenAI / Gemini SDKs<br/>(Python, TS, Go, Rust)"]
+    end
+
+    subgraph Bridge["gemini-platform-bridge (127.0.0.1 Loopback Router)"]
+        direction TB
+        AuthGate["Loopback Auth & Correlation Gate<br/>CSPRNG gpb_* token (crypto.timingSafeEqual) • X-Request-Id • 25 MB cap"]
+
+        subgraph Adapters["Wire Protocol Adapters"]
+            direction LR
+            A1["OpenAI Adapter<br/>/v1/chat/completions<br/>/v1/responses<br/>/v1/images/generations<br/>/v1/models"]
+            A2["Anthropic Adapter<br/>/v1/messages<br/>5m / 1h / off cache TTL<br/>Claude & Gemini SSE"]
+            A3["Gemini Developer Adapter<br/>/v1 & /v1beta/models/*<br/>:generateContent<br/>:streamGenerateContent"]
+        end
+
+        subgraph Core["Core Fail-Closed Security & Reliability Engine"]
+            direction LR
+            E1["Strict Validation & SSRF Guard<br/>URL.hostname allowlist<br/>(*.aiplatform.googleapis.com)"]
+            E2["Fail-Closed 3-Mode IAM Auth<br/>adc | impersonate | sa-key<br/>SHA-256 pool • Zero env mutation"]
+            E3["Resilience & Hygiene<br/>429/503 full-jitter backoff<br/>Turn merger • Schema sanitizer<br/>DLP secret redaction"]
+        end
+
+        AuthGate --> A1 & A2 & A3
+        A1 & A2 & A3 --> E1 & E2 & E3
+    end
+
+    subgraph GCP["Google Cloud Gemini Platform (BYO GCP Project & Billing)"]
+        direction LR
+        G1["Gemini platform API<br/>aiplatform.googleapis.com<br/>(global | us | eu | regional)"]
+        G2["Model garden & MaaS<br/>Gemini • Imagen • Claude • Llama<br/>+ ~/.gemini-platform-bridge/models.json"]
+        G3["Enterprise Governance<br/>IAM • x-goog-user-project<br/>VPC Service Controls • Model Armor"]
+    end
+
+    Clients -->|"http://127.0.0.1:<port><br/>Bearer / x-api-key / x-goog-api-key"| AuthGate
+    Core -->|"HTTPS + OAuth2 Bearer<br/>x-goog-user-project • x-goog-api-client"| G1
+    G1 --- G2
+    G1 --- G3
 ```
 
 ---
