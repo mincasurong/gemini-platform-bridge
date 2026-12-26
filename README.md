@@ -5,6 +5,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=for-the-badge)](https://nodejs.org/)
 
+![gemini-platform-bridge: Connect Every Open Harness to Vertex AI & Gemini Platform](https://raw.githubusercontent.com/mincasurong/gemini-platform-bridge/main/docs/social-card.png)
+
 > **Independent Open-Source Project (BYO Google Cloud):** `gemini-platform-bridge` (`gpb`) is an independent, community-maintained MIT router for Google Cloud's **[Gemini platform](https://docs.cloud.google.com/gemini/platform/name-changes)** *(previously Gemini Enterprise Agent Platform and Vertex AI)*. Every user authenticates strictly to their own Google Cloud project and billing account via official Google Cloud IAM (`*.aiplatform.googleapis.com`). Not affiliated with or endorsed by Google LLC, Anthropic, OpenAI, or Meta.
 
 ```bash
