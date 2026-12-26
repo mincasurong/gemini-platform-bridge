@@ -1,7 +1,7 @@
 {
   "name": "gemini-platform-bridge",
   "version": "0.1.1",
-  "description": "Universal, security-hardened Google Cloud Gemini platform (formerly Vertex AI) protocol router and native plugin suite for coding agent harnesses.",
+  "description": "Independent, security-hardened local protocol router and native Pi plugin for Google Cloud's Gemini platform (formerly Vertex AI).",
   "type": "module",
   "license": "MIT",
   "author": "Minsu Chang",

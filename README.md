@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=for-the-badge)](https://nodejs.org/)
 
-Universal, security-hardened **Google Cloud [Gemini platform](https://docs.cloud.google.com/gemini/platform/name-changes)** *(previously Gemini Enterprise Agent Platform and Vertex AI)* protocol router, programmatic library, and native plugin suite for software engineers, ML engineers, and AI infrastructure teams.
+> **Independent Open-Source Project (BYO Google Cloud):** `gemini-platform-bridge` (`gpb`) is an independent, community-maintained MIT router for Google Cloud's **[Gemini platform](https://docs.cloud.google.com/gemini/platform/name-changes)** *(previously Gemini Enterprise Agent Platform and Vertex AI)*. Every user authenticates strictly to their own Google Cloud project and billing account via official Google Cloud IAM (`*.aiplatform.googleapis.com`). Not affiliated with or endorsed by Google LLC, Anthropic, OpenAI, or Meta.
 
 ```bash
 # Install globally as CLI (`gemini-platform-bridge` / `gpb`)
@@ -16,17 +16,22 @@ gpb serve --project your-gcp-project-id --location global --auth adc
 pi install npm:gemini-platform-bridge
 ```
 
-Connect **Pi**, **Claude Code**, **Codex**, **OpenCode**, **OMO**, **Hermes**, **Cline**, **Roo**, and any **OpenAI**, **Anthropic**, or **Gemini** SDK (Python / TypeScript / Go / Rust) to Google Cloud's official **Gemini platform API** (`*.aiplatform.googleapis.com`) — billed through your own GCP project with fail-closed IAM authentication, regional data residency (`global`, `us`, `eu`, or regional), prompt cache TTL controls, request correlation (`X-Request-Id`), usage attribution tracking IDs, and Gemini / Imagen image generation.
+Connect **Pi**, **Claude Code**, **Codex**, **OpenCode**, **OMO**, **Hermes**, **Cline**, **Roo**, and any **OpenAI**, **Anthropic**, or **Gemini** SDK (Python / TypeScript / Go / Rust) to your own **Google Cloud Gemini platform** project with fail-closed IAM authentication (`adc` | `impersonate` | `sa-key`), regional data residency (`global`, `us`, `eu`, or regional), prompt cache TTL controls, request correlation (`X-Request-Id`), usage attribution tracking IDs, live Model garden discovery, and Gemini / Imagen image generation.
 
 ---
 
 ## Architecture
 
+![gemini-platform-bridge local loopback architecture](https://raw.githubusercontent.com/mincasurong/gemini-platform-bridge/main/docs/architecture.svg)
+
+<details>
+<summary>Interactive Mermaid.js Architecture Diagram (GitHub)</summary>
+
 ```mermaid
 flowchart TB
     subgraph Clients["Coding Harnesses & SDKs"]
         direction LR
-        C1["Pi Native Extension<br/>(/gcp-setup)"]
+        C1["Pi Native Extension<br/>(/gcp-setup • refreshModels)"]
         C2["Claude Code<br/>Anthropic SDK"]
         C3["Codex / OpenCode / OMO<br/>Hermes / Cline / Roo"]
         C4["OpenAI / Gemini SDKs<br/>(Python, TS, Go, Rust)"]
@@ -57,7 +62,7 @@ flowchart TB
     subgraph GCP["Google Cloud Gemini Platform (BYO GCP Project & Billing)"]
         direction LR
         G1["Gemini platform API<br/>aiplatform.googleapis.com<br/>(global | us | eu | regional)"]
-        G2["Model garden & MaaS<br/>Gemini • Imagen • Claude • Llama<br/>+ ~/.gemini-platform-bridge/models.json"]
+        G2["Model garden & Live Discovery<br/>Gemini • Imagen • Claude • Llama<br/>+ ~/.gemini-platform-bridge/models.json"]
         G3["Enterprise Governance<br/>IAM • x-goog-user-project<br/>VPC Service Controls • Model Armor"]
     end
 
@@ -66,6 +71,8 @@ flowchart TB
     G1 --- G2
     G1 --- G3
 ```
+
+</details>
 
 ---
 
