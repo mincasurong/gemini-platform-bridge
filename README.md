@@ -1,108 +1,92 @@
 # gemini-platform-bridge (`gpb`)
 
-Universal, security-hardened **Google Cloud Gemini platform** *(previously Gemini Enterprise Agent Platform / Vertex AI)* protocol router and native plugin suite for modern coding agent harnesses.
+[![npm version](https://img.shields.io/npm/v/gemini-platform-bridge?style=for-the-badge)](https://www.npmjs.com/package/gemini-platform-bridge)
+[![CI](https://img.shields.io/github/actions/workflow/status/mincasurong/gemini-platform-bridge/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/mincasurong/gemini-platform-bridge/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=for-the-badge)](https://nodejs.org/)
 
-Connect **Pi**, **Hermes**, **OpenCode**, **OMO**, **Claude Code**, **Codex**, **Cline**, **Roo**, and any OpenAI, Anthropic, or Gemini SDK client to Google Cloud's official **Gemini platform API** (`*.aiplatform.googleapis.com`) with fail-closed authentication, regional data residency (`global`, `us`, `eu`, or regional), prompt caching controls, usage attribution tracking IDs, and Gemini image generation.
+Universal, security-hardened **Google Cloud [Gemini platform](https://docs.cloud.google.com/gemini/platform/name-changes)** *(previously Gemini Enterprise Agent Platform and Vertex AI)* protocol router and native plugin suite for modern coding agent harnesses.
+
+```bash
+# Install globally as CLI (`gemini-platform-bridge` / `gpb`)
+npm install -g gemini-platform-bridge
+gpb serve --project your-gcp-project-id --location global --auth adc
+
+# Or install directly as a native Pi package
+pi install npm:gemini-platform-bridge
+```
+
+Connect **Pi**, **Claude Code**, **Codex**, **OpenCode**, **OMO**, **Hermes**, **Cline**, **Roo**, and any OpenAI, Anthropic, or Gemini SDK client to Google Cloud's official **Gemini platform API** (`*.aiplatform.googleapis.com`) — billed through your own GCP project with fail-closed IAM authentication, regional data residency (`global`, `us`, `eu`, or regional), prompt cache TTL controls, usage attribution tracking IDs, and Gemini / Imagen image generation.
+
+---
+
+## Why `gemini-platform-bridge`
+
+- **Three Explicit, Fail-Closed Authentication Modes (`adc` | `impersonate` | `sa-key`)**: Choose your exact credential strategy. If the selected mode fails or its credential source is missing, requests stop immediately with a remediation hint instead of silently falling back to an unintended Google account.
+- **Zero Credential Env Leakage**: Credentials are loaded in memory via `google-auth-library` with a SHA-256 cached token pool — `process.env.GOOGLE_APPLICATION_CREDENTIALS` is never mutated, so child shells spawned by coding agents never inherit credential paths.
+- **Universal Loopback Router (`127.0.0.1`)**: One hardened local bridge translates **OpenAI**, **Anthropic Messages**, and **Gemini Developer API** wire protocols onto official `*.aiplatform.googleapis.com` endpoints behind a per-session CSPRNG bearer token checked with `crypto.timingSafeEqual`.
+- **Multi-Region & Data Residency**: First-class support for `global`, `us`, `eu`, `asia`, and regional endpoints (`us-central1`, `europe-west4`, `asia-northeast3`, etc.) enforced by strict parsed `URL.hostname` allowlisting.
+- **Native Pi Extension + `/gcp-setup`**: Interactive setup menu and inline flag overrides right inside Pi (`pi install npm:gemini-platform-bridge`).
+- **Production Reliability Built In**: Truncated exponential backoff with full jitter on HTTP `429 RESOURCE_EXHAUSTED` and `503` responses, automatic adjacent same-role turn merging for parallel tool calls, JSON Schema sanitization for Gemini `functionDeclarations`, and DLP secret scrubbing on all logs and error payloads.
 
 ---
 
 ## Official Google Cloud Naming Alignment
 
-Following Google Cloud's [Name changes from previous versions](https://docs.cloud.google.com/gemini/platform/name-changes), `gemini-platform-bridge` uses current official **Gemini platform** terminology:
+Per Google Cloud's [Name changes from previous versions](https://docs.cloud.google.com/gemini/platform/name-changes), this project follows current official **Gemini platform** terminology:
 
 | Previous Vertex AI Name | Intermediate Name | Current Official Name |
 | :--- | :--- | :--- |
 | Vertex AI Platform | Gemini Enterprise Agent Platform | **Gemini platform** |
+| Generative AI on Vertex AI | Generative AI on Gemini Enterprise Agent Platform | **Generative AI on the Gemini platform** |
 | Vertex AI API | Gemini Enterprise Agent Platform API | **Gemini platform API** (`aiplatform.googleapis.com`) |
 | Vertex AI Model Garden | Gemini Enterprise Agent Platform Model Garden | **Model garden** |
-| Vertex AI MaaS | Model as a Service on Gemini Enterprise Agent Platform | **Model as a Service on the Gemini platform** |
+| Vertex AI MaaS (Model as a Service) | Model as a Service on Gemini Enterprise Agent Platform | **Model as a Service on the Gemini platform** |
 | Vertex AI Studio | Agent Studio on Gemini Enterprise Agent Platform | **Studio** |
 | Vertex AI Agent Engine | Agent Runtime on Gemini Enterprise Agent Platform | **Agent runtime** |
 | Vertex AI Inference | Gemini Enterprise Agent Platform Inference | **Inference in Gemini** |
+| Gemini / Imagen on Vertex AI | [Model Name] on Gemini Enterprise Agent Platform | **[Model Name] on the Gemini platform** |
+| Claude / Llama on Vertex AI | [Model Name], available on Gemini Enterprise Agent Platform | **[Model Name], available on the Gemini platform** |
 
 ---
 
-## Key Features
+## Supported Protocols & Loopback Routes
 
-- **Fail-Closed 3-Mode Explicit Auth (`adc` | `impersonate` | `sa-key`)**: Never silently falls back to another credential source when the configured auth mode fails.
-- **Multi-Region & Data Residency**: Supports `global`, `us`, `eu`, `asia`, and regional endpoints (`us-central1`, `europe-west4`, `asia-northeast3`, etc.) with strict parsed `URL.hostname` allowlisting.
-- **3 Wire Protocols + Image Generation over Loopback (`127.0.0.1`)**:
-  - **OpenAI-Compatible**: `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/images/generations`, `GET /v1/models`
-  - **Anthropic Messages-Compatible**: `POST /v1/messages` with `5m` / `1h` / `off` prompt cache TTL controls
-  - **Gemini Developer API-Compatible**: `POST /v1beta/models/:model:generateContent` & `:streamGenerateContent`
-- **Native Pi Extension**: Install via `pi install npm:gemini-platform-bridge` and configure interactively with `/gcp-setup` (alias `/setup-gemini-platform`) or inline flags (`/gcp-setup --auth impersonate --location eu`).
-- **One-Command Harness Setup**: `gpb setup <pi|hermes|opencode|omo|claude-code|cline|codex|roo>`.
-- **Production Reliability**: Truncated exponential backoff with full jitter on HTTP `429 RESOURCE_EXHAUSTED` and `503` responses, plus optional Usage Attribution Tracking IDs.
-- **Hardened by Construction**: Strictly binds to `127.0.0.1`, protects every route with a per-session CSPRNG bearer token checked via `crypto.timingSafeEqual`, never mutates `process.env.GOOGLE_APPLICATION_CREDENTIALS`, and scrubs OAuth tokens / API keys / PEM private keys from logs and error payloads.
-- **Public Catalog + User-Local Overrides**: Ships strictly publicly documented GA Gemini platform & Model garden models; add preview or org-specific models locally in `~/.gemini-platform-bridge/models.json`.
+All API routes require the per-session ephemeral token (`gpb_...`) via `Authorization: Bearer`, `x-api-key`, or `x-goog-api-key`:
 
----
-
-## Quick Start
-
-### 1. Install
-
-```bash
-npm install -g gemini-platform-bridge
-# CLI is available as both `gemini-platform-bridge` and `gpb`
-```
-
-Or install directly as a Pi package:
-
-```bash
-pi install npm:gemini-platform-bridge
-```
-
-### 2. Authenticate with Google Cloud
-
-**Option A — Service Account Impersonation (Recommended, least privilege, zero key files on disk):**
-
-```bash
-# Print step-by-step gcloud commands for your GCP project
-gpb init-sa --project your-gcp-project-id
-```
-
-**Option B — Application Default Credentials (ADC):**
-
-```bash
-gcloud auth application-default login
-gcloud config set project your-gcp-project-id
-```
-
-### 3. Verify Environment & Start the Local Loopback Router
-
-```bash
-gpb doctor --project your-gcp-project-id --location global --auth adc
-gpb serve --project your-gcp-project-id --location global --auth adc
-```
-
-On startup, `gpb serve` binds strictly to `127.0.0.1` and prints an ephemeral session token (`gpb_...`) plus ready-to-paste environment variables for OpenAI, Anthropic, and Gemini SDKs.
-
-### 4. Configure Your Coding Harness
-
-```bash
-gpb setup pi
-gpb setup claude-code
-gpb setup codex
-gpb setup opencode
-gpb setup hermes
-gpb setup omo
-gpb setup cline
-gpb setup roo
-```
-
-In **Pi**, run `/gcp-setup` (or `/setup-gemini-platform`) inside your session:
-
-```text
-/gcp-setup
-/gcp-setup --project your-gcp-project-id --location eu --auth impersonate --impersonate-sa gemini-runner@your-gcp-project-id.iam.gserviceaccount.com --cache-ttl 1h --tracking-id eng-team-alpha
-```
+| Local Loopback Route (`127.0.0.1`) | Wire Protocol | Target Harnesses / SDKs | Official Gemini Platform Upstream |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/chat/completions` | OpenAI Chat Completions (SSE + JSON) | Pi, OpenCode, OMO, Hermes, Cline, Roo, OpenAI SDK | `:generateContent`, `:streamGenerateContent`, or OpenAI MaaS |
+| `POST /v1/responses` | OpenAI Responses API (SSE + JSON) | OpenAI Codex CLI, modern OpenAI SDKs | `:generateContent`, `:streamGenerateContent` |
+| `POST /v1/images/generations` | OpenAI Images API | Any OpenAI image client | Imagen `:predict` & Gemini native image `:generateContent` |
+| `GET /v1/models` | OpenAI Models List | All OpenAI-compatible harnesses | Merged public GA + user-local catalog |
+| `POST /v1/messages` | Anthropic Messages API (SSE + JSON, `5m`/`1h`/`off` cache TTL) | Claude Code, Anthropic SDK | Anthropic `:rawPredict` / `:streamRawPredict` or Gemini translation |
+| `POST /v1/models/:model:generateContent`<br>`POST /v1beta/models/:model:generateContent`<br>`POST /v1/models/:model:streamGenerateContent`<br>`POST /v1beta/models/:model:streamGenerateContent` | Gemini Developer API | `@google/genai`, `google-genai`, Gemini SDKs | `:generateContent` / `:streamGenerateContent?alt=sse` |
+| `GET /health` | Liveness probe (no secrets exposed) | Local scripts & monitors | Local loopback health status |
 
 ---
 
-## Custom / Organization-Specific Models
+## Built-In Public GA Model Catalog
 
-To register preview, fine-tuned, or organization-specific Model garden endpoints locally without modifying this package, create `~/.gemini-platform-bridge/models.json`:
+`gemini-platform-bridge` ships strictly publicly documented, GA models available on the **Gemini platform** and **Model garden**:
+
+| Model ID | Publisher | Upstream Protocol | Reasoning | Context Window |
+| :--- | :--- | :--- | :---: | ---: |
+| `gemini-2.5-pro` | `google` | Gemini | Yes | 1,048,576 |
+| `gemini-2.5-flash` | `google` | Gemini | Yes | 1,048,576 |
+| `gemini-2.5-flash-lite` | `google` | Gemini | Yes | 1,048,576 |
+| `gemini-2.0-flash` | `google` | Gemini | No | 1,048,576 |
+| `gemini-2.5-flash-image` | `google` | Gemini (Image + Text) | No | 32,768 |
+| `imagen-3.0-generate-002` | `google` | Imagen `:predict` | No | 4,096 |
+| `imagen-3.0-fast-generate-001` | `google` | Imagen `:predict` | No | 4,096 |
+| `claude-sonnet-4@20250514` | `anthropic` | Anthropic `:rawPredict` | Yes | 200,000 |
+| `claude-3-7-sonnet@20250219` | `anthropic` | Anthropic `:rawPredict` | Yes | 200,000 |
+| `claude-3-5-haiku@20241022` | `anthropic` | Anthropic `:rawPredict` | No | 200,000 |
+| `meta/llama-3.3-70b-instruct-maas` | `meta` | OpenAI MaaS | No | 128,000 |
+
+### Adding Custom, Preview, or Org-Specific Models Locally
+
+Users with preview, fine-tuned, or organization-specific **Model garden** access can register models in `~/.gemini-platform-bridge/models.json` (never committed or transmitted). Unknown valid model IDs are also supported via dynamic pass-through.
 
 ```json
 {
@@ -114,31 +98,159 @@ To register preview, fine-tuned, or organization-specific Model garden endpoints
       "protocol": "gemini",
       "modalities": ["text", "image"],
       "reasoning": true,
-      "contextWindow": 1000000,
+      "contextWindow": 1048576,
       "maxOutputTokens": 65536
     }
   ]
 }
 ```
 
-Inspect the merged catalog at any time:
+Inspect the merged catalog at any time with `gpb models`.
+
+---
+
+## Setup & Authentication
+
+### Requirements
+
+- Node.js `>= 20.0.0`
+- A Google Cloud project with the **Gemini platform API** (`aiplatform.googleapis.com`) enabled
+- Relevant models enabled in **Model garden** for your target region (`global`, `us`, `eu`, or regional)
+- `gcloud` CLI installed when using `adc` or `impersonate`
+
+### 1. Choose an Authentication Mode (Fail-Closed)
+
+1. **`impersonate` — Service Account Impersonation *(Recommended, least privilege, zero key files on disk)***
+   ```bash
+   # Print step-by-step gcloud IAM setup commands for your project
+   gpb init-sa --project your-gcp-project-id
+   ```
+   Requires `roles/aiplatform.user` on the runtime Service Account and `roles/iam.serviceAccountTokenCreator` for your developer identity.
+
+2. **`adc` — Application Default Credentials**
+   ```bash
+   gcloud auth application-default login
+   gcloud config set project your-gcp-project-id
+   ```
+   Also supports GCE, GKE, and Cloud Run Workload Identity automatically.
+
+3. **`sa-key` — Explicit Service Account JSON Key**
+   ```bash
+   gpb serve --project your-gcp-project-id --auth sa-key --sa-key /path/to/service-account.json
+   ```
+   Validated strictly against `type === "service_account"` and loaded in memory without setting `GOOGLE_APPLICATION_CREDENTIALS`.
+
+### 2. Verify & Start the Router
 
 ```bash
-gpb models
+# Check project, endpoint host, and live OAuth token acquisition
+gpb doctor --project your-gcp-project-id --location global --auth adc
+
+# Start the hardened 127.0.0.1 loopback router
+gpb serve --project your-gcp-project-id --location global --auth adc --cache-ttl 5m --tracking-id team-eng
 ```
+
+`gpb serve` prints an ephemeral session bearer token (`gpb_...`) and ready-to-paste exports for `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, and `GEMINI_API_BASE_URL`.
+
+---
+
+## Using with Pi (`/gcp-setup`)
+
+Install as a Pi package:
+
+```bash
+pi install npm:gemini-platform-bridge
+```
+
+Inside Pi, run `/gcp-setup` (or its alias `/setup-gemini-platform`) to view and edit active settings interactively:
+
+```text
+Google Cloud Gemini platform configuration:
+  Project:     your-gcp-project-id
+  Location:    eu (global | us | eu | regional)
+  Auth Mode:   impersonate (fail-closed)
+  Target SA:   gemini-runner@your-gcp-project-id.iam.gserviceaccount.com
+  Cache TTL:   1h
+  Tracking ID: eng-team-alpha
+```
+
+Or pass flags directly to skip the interactive menu:
+
+```text
+/gcp-setup --project your-gcp-project-id --location eu --auth impersonate --impersonate-sa gemini-runner@your-gcp-project-id.iam.gserviceaccount.com --cache-ttl 1h --tracking-id eng-team-alpha
+/gcp-setup --location global --cache-ttl off --tracking-id off
+/gcp-setup --reset
+```
+
+Settings persist to `~/.gemini-platform-bridge/config.json` (`0600` permissions on POSIX).
+
+---
+
+## One-Command Setup for Other Harnesses
+
+Generate ready-to-paste configuration snippets for any supported harness:
+
+```bash
+gpb setup pi
+gpb setup claude-code
+gpb setup codex
+gpb setup opencode
+gpb setup omo
+gpb setup hermes
+gpb setup cline
+gpb setup roo
+```
+
+---
+
+## Configuration & Environment Variables
+
+Configuration precedence is strictly: **CLI / `/gcp-setup` flags > Environment variables > `~/.gemini-platform-bridge/config.json` > Safe defaults**.
+
+| Environment Variable | CLI Flag | Description | Default |
+| :--- | :--- | :--- | :--- |
+| `GOOGLE_CLOUD_PROJECT` *(or `GCP_PROJECT`, `GPB_PROJECT_ID`)* | `--project` | Target Google Cloud project ID | Saved config |
+| `GOOGLE_CLOUD_LOCATION` *(or `GPB_LOCATION`)* | `--location` | `global`, `us`, `eu`, `asia`, or regional (e.g. `us-central1`, `europe-west4`) | `global` |
+| `GPB_AUTH_MODE` | `--auth` | Fail-closed auth mode: `adc`, `impersonate`, or `sa-key` | `adc` |
+| `GPB_IMPERSONATE_SA` | `--impersonate-sa` | Target `*.gserviceaccount.com` principal for `impersonate` mode | None |
+| `GPB_SA_KEY_PATH` | `--sa-key` | Path to Service Account JSON key for `sa-key` mode | None |
+| `GPB_CACHE_TTL` | `--cache-ttl` | Anthropic prompt cache TTL: `5m`, `1h`, or `off` | `5m` |
+| `GPB_TRACKING_ID` | `--tracking-id` | Optional Usage Attribution Tracking ID (`x-goog-api-client`) | None |
+| `GPB_PORT` | `--port` | Local loopback port on `127.0.0.1` | `8787` |
+| `GPB_CONFIG_DIR` | — | Override directory for `config.json` and `models.json` | `~/.gemini-platform-bridge` |
+
+---
+
+## CLI Reference
+
+```bash
+gpb serve [options]             # Start hardened 127.0.0.1 loopback router
+gpb setup <harness> [options]   # Print setup config for pi, claude-code, codex, opencode, omo, hermes, cline, roo
+gpb doctor [options]            # Verify GCP project, endpoint host, and fail-closed OAuth token acquisition
+gpb init-sa --project <id>      # Print least-privilege Service Account Impersonation gcloud commands
+gpb models [--json]             # List merged public GA + ~/.gemini-platform-bridge/models.json catalog
+```
+
+---
+
+## Troubleshooting
+
+- **HTTP `404 NOT_FOUND` on a model**: Ensure `aiplatform.googleapis.com` is enabled on your target `--project`, the model is enabled in **Model garden**, and `--location` supports that model (e.g. `global` vs `us-central1` vs `eu`).
+- **`[auth:impersonate]` fails with permission denied**: Verify your source ADC identity has `roles/iam.serviceAccountTokenCreator` on the target Service Account (`gpb init-sa --project your-gcp-project-id`). By design, `impersonate` mode never falls back to un-impersonated ADC.
+- **HTTP `429 RESOURCE_EXHAUSTED` / `503`**: `gemini-platform-bridge` automatically retries transient 429/503 responses using truncated exponential backoff with full jitter and honors upstream `Retry-After` headers.
 
 ---
 
 ## Security & Compliance
 
-- Read [SECURITY.md](./SECURITY.md) for the fail-closed threat model, loopback isolation, SSRF guards, and DLP redaction details.
-- Read [COMPLIANCE.md](./COMPLIANCE.md) for Google Cloud Terms of Service alignment and data residency guidance.
+- Read [SECURITY.md](./SECURITY.md) for the fail-closed authentication model, `127.0.0.1` loopback isolation, SSRF hostname allowlisting, and DLP secret redaction.
+- Read [COMPLIANCE.md](./COMPLIANCE.md) for Google Cloud Terms of Service alignment, official API guarantees, and data residency guidance.
 
 ---
 
 ## Attribution & Inspiration
 
-`gemini-platform-bridge` is a **100% clean-room original MIT-licensed implementation**. Its ergonomics and multi-harness architecture were inspired by community efforts in the Pi and Google Cloud ecosystems to bridge modern coding agents cleanly onto official Google Cloud IAM and Gemini platform endpoints.
+`gemini-platform-bridge` is a **100% clean-room original MIT-licensed implementation**. Its Pi `/gcp-setup` ergonomics, explicit fail-closed auth UX, and multi-model Gemini platform support were inspired by community projects in the Pi and Google Cloud ecosystems — including [`@nilskluewer/pi-gcp-agent-platform`](https://github.com/nilskluewer/pi-gcp-agent-platform) and [`@ssweens/pi-vertex`](https://www.npmjs.com/package/@ssweens/pi-vertex) — extended into a universal loopback router for Pi, Claude Code, Codex, OpenCode, OMO, Hermes, Cline, and Roo.
 
 *Google Cloud, Gemini, Gemini platform, and Vertex AI are trademarks of Google LLC. This project is independent and not affiliated with or endorsed by Google LLC.*
 
