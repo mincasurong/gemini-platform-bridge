@@ -1,0 +1,54 @@
+name: Block Bot PRs
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+  contents: write
+
+jobs:
+  close-bot-pr:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.pull_request.user.type == 'Bot' ||
+      endsWith(github.event.pull_request.user.login, '[bot]')
+    steps:
+      - name: Close automated bot PR and clean up same-repo branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const author = pr.user?.login || "bot";
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pr.number,
+              body: `Automated bot pull requests (\`${author}\`) are disabled for this repository. Closing automatically.`,
+            });
+
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number: pr.number,
+              state: "closed",
+            });
+
+            const sameRepo =
+              pr.head?.repo?.full_name &&
+              pr.head.repo.full_name.toLowerCase() === `${owner}/${repo}`.toLowerCase();
+            const headRef = pr.head?.ref;
+            if (sameRepo && headRef && headRef !== "main" && headRef !== pr.base?.ref) {
+              try {
+                await github.rest.git.deleteRef({
+                  owner,
+                  repo,
+                  ref: `heads/${headRef}`,
+                });
+              } catch (err) {
+                core.info(`Skipped branch deletion for ${headRef}: ${err.message}`);
+              }
+            }

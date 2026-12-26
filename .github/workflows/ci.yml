@@ -12,6 +12,10 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.user.type != 'Bot' &&
+       !endsWith(github.event.pull_request.user.login, '[bot]'))
     strategy:
       matrix:
         node-version: [20, 22]
