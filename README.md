@@ -80,6 +80,8 @@ flowchart TB
 
 ## Why Engineers Choose `gemini-platform-bridge`
 
+- **Built for Google Cloud Pay-as-you-go**: Start immediately on standard **Pay-as-you-go** GCP billing with zero upfront Provisioned Throughput commitment. Implements Google Cloud's recommended **truncated exponential backoff with full jitter** on transient Pay-as-you-go `429 RESOURCE_EXHAUSTED` / `503` bursts, plus `x-goog-user-project` and Usage Attribution Tracking IDs (`x-goog-api-client`) for clean team cost visibility.
+- **Automatic Model Cards & Frontier Model Support (Zero Hardcoding)**: Ships curated **public GA** model cards out of the box and automatically discovers every additional GA, preview, or frontier multimodal Model garden model enabled on your own GCP project via **`gpb models --discover`**, **`gpb serve --discover-models`**, Pi's native **`refreshModels`**, and user-local **`~/.gemini-platform-bridge/models.json`**.
 - **Fail-Closed 3-Mode Explicit Auth (`adc` | `impersonate` | `sa-key`)**: Choose your exact credential strategy. If the selected mode fails or its credential source is missing, requests stop immediately with a remediation hint — never silently falling back to an unintended Google account.
 - **Zero Credential Env Leakage**: Credentials are loaded in memory via `google-auth-library` with a SHA-256 cached token pool. `process.env.GOOGLE_APPLICATION_CREDENTIALS` is never mutated, so child shells spawned by coding agents never inherit credential paths.
 - **Multi-Agent Protocol Fidelity**:
@@ -126,23 +128,27 @@ All API routes require the per-session ephemeral token (`gpb_...`) via `Authoriz
 
 ---
 
-## Built-In Public GA Model Catalog
+## Model Cards: Public GA Catalog + Live Frontier Discovery
 
-`gemini-platform-bridge` ships strictly publicly documented, GA models available on the **Gemini platform** and **Model garden**:
+`gemini-platform-bridge` keeps your model cards clean, accurate, and future-proof across three layered sources (**user-local > public GA > live discovered**):
 
-| Model ID | Publisher | Upstream Protocol | Reasoning | Context Window |
-| :--- | :--- | :--- | :---: | ---: |
-| `gemini-2.5-pro` | `google` | Gemini | Yes | 1,048,576 |
-| `gemini-2.5-flash` | `google` | Gemini | Yes | 1,048,576 |
-| `gemini-2.5-flash-lite` | `google` | Gemini | Yes | 1,048,576 |
-| `gemini-2.0-flash` | `google` | Gemini | No | 1,048,576 |
-| `gemini-2.5-flash-image` | `google` | Gemini (Image + Text) | No | 32,768 |
-| `imagen-3.0-generate-002` | `google` | Imagen `:predict` | No | 4,096 |
-| `imagen-3.0-fast-generate-001` | `google` | Imagen `:predict` | No | 4,096 |
-| `claude-sonnet-4@20250514` | `anthropic` | Anthropic `:rawPredict` | Yes | 200,000 |
-| `claude-3-7-sonnet@20250219` | `anthropic` | Anthropic `:rawPredict` | Yes | 200,000 |
-| `claude-3-5-haiku@20241022` | `anthropic` | Anthropic `:rawPredict` | No | 200,000 |
-| `meta/llama-3.3-70b-instruct-maas` | `meta` | OpenAI MaaS | No | 128,000 |
+1. **Built-In Public GA Model Cards**: Verified context windows, modalities, and reasoning metadata for publicly documented GA models on the **Gemini platform** and **Model garden**.
+2. **Live Model Garden Auto-Discovery (`gpb models --discover` / Pi `refreshModels`)**: Queries your own GCP project's official `v1beta1/publishers/{publisher}/models` endpoint at runtime so any newly released, frontier, multimodal (text, image, audio, video), or organization-enabled preview models appear automatically as model cards without waiting for a package update.
+3. **User-Local Registry & Dynamic Pass-Through (`~/.gemini-platform-bridge/models.json`)**: Pin custom, preview, or fine-tuned model IDs strictly on your local machine — never committed to git or published.
+
+| Model ID | Publisher | Upstream Protocol | Modalities | Reasoning | Context Window |
+| :--- | :--- | :--- | :--- | :---: | ---: |
+| `gemini-2.5-pro` | `google` | Gemini | Text, Image, Audio, Video | Yes | 1,048,576 |
+| `gemini-2.5-flash` | `google` | Gemini | Text, Image, Audio, Video | Yes | 1,048,576 |
+| `gemini-2.5-flash-lite` | `google` | Gemini | Text, Image, Audio, Video | Yes | 1,048,576 |
+| `gemini-2.0-flash` | `google` | Gemini | Text, Image, Audio, Video | No | 1,048,576 |
+| `gemini-2.5-flash-image` | `google` | Gemini (Image + Text) | Text, Image -> Image | No | 32,768 |
+| `imagen-3.0-generate-002` | `google` | Imagen `:predict` | Text -> Image | No | 4,096 |
+| `imagen-3.0-fast-generate-001` | `google` | Imagen `:predict` | Text -> Image | No | 4,096 |
+| `claude-sonnet-4@20250514` | `anthropic` | Anthropic `:rawPredict` | Text, Image | Yes | 200,000 |
+| `claude-3-7-sonnet@20250219` | `anthropic` | Anthropic `:rawPredict` | Text, Image | Yes | 200,000 |
+| `claude-3-5-haiku@20241022` | `anthropic` | Anthropic `:rawPredict` | Text, Image | No | 200,000 |
+| `meta/llama-3.3-70b-instruct-maas` | `meta` | OpenAI MaaS | Text | No | 128,000 |
 
 ### Live Model Garden Auto-Discovery & Custom Local Models
 
@@ -290,6 +296,7 @@ Ready-to-run examples for ML evaluation loops, agent frameworks, and internal to
 
 ## Enterprise & ML Engineering Patterns
 
+- **Google Cloud Pay-as-you-go Ready**: Run coding agents and batch ML evaluations on standard **Pay-as-you-go** billing without Provisioned Throughput lock-in. Built-in truncated exponential backoff + full jitter handles transient Pay-as-you-go `429 RESOURCE_EXHAUSTED` spikes automatically while honoring `Retry-After`.
 - **Data Residency & Compliance**: Set `--location eu` or a specific region (`europe-west4`, `us-central1`, `asia-northeast3`) to pin inference traffic to `<location>-aiplatform.googleapis.com`. Compatible with **Google Cloud VPC Service Controls** and **Model Armor** policies attached to your GCP project.
 - **Cost & Quota Attribution**: Requests automatically send `x-goog-user-project` for quota/billing project attribution and `x-goog-api-client: gemini-platform-bridge/<ver> gpb-track/<trackingId>` when `--tracking-id` is set.
 - **Prompt Caching**: Control Anthropic prompt caching across teams via `--cache-ttl 5m | 1h | off` without rewriting client prompts.
