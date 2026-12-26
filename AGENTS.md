@@ -10,7 +10,7 @@ Build **`gemini-platform-bridge`** (CLI alias **`gpb`**), a clean-room, open-sou
    - **NEVER write, commit, test-hardcode, or document any private, unreleased, Trusted Tester, or internal codename model IDs** anywhere inside this repository!
    - Built-in catalog (`src/catalog/public-models.ts`) MUST contain **ONLY publicly documented, publicly GA Gemini platform models** (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, public GA Gemini image generation models, and publicly documented GA Model garden partner models).
    - Support arbitrary private/preview/org-specific models strictly via **user-local runtime config** (`~/.gemini-platform-bridge/models.json` or dynamic pass-through), never hardcoded in the repo.
-   - **NEVER commit personal GCP project IDs**, API keys, OAuth tokens, `.env` files, personal paths (`C:\Users\USER1`), or internal URLs. Use generic placeholders (`your-gcp-project-id`) everywhere.
+   - **NEVER commit personal GCP project IDs**, API keys, OAuth tokens, `.env` files, personal paths (`C:\Users\<username>`), or internal URLs. Use generic placeholders (`your-gcp-project-id`) everywhere.
    - Run `npm run check:confidentiality` before every commit.
 3. **GOOGLE CLOUD ToS & CLEAN-ROOM COMPLIANCE**:
    - Use **ONLY official Google Cloud authentication & APIs** (`google-auth-library` -> `*.aiplatform.googleapis.com`).

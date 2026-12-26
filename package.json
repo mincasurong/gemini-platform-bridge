@@ -1,0 +1,66 @@
+{
+  "name": "gemini-platform-bridge",
+  "version": "0.1.0",
+  "description": "Universal, security-hardened Google Cloud Gemini platform (formerly Vertex AI) protocol router and native plugin suite for coding agent harnesses.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Minsu Chang",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "gemini-platform-bridge": "./dist/cli.js",
+    "gpb": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./pi-extension": {
+      "types": "./dist/harnesses/pi-extension.d.ts",
+      "import": "./dist/harnesses/pi-extension.js"
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./dist/harnesses/pi-extension.js"
+    ]
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md",
+    "COMPLIANCE.md"
+  ],
+  "keywords": [
+    "gemini-platform",
+    "google-cloud",
+    "vertex-ai",
+    "model-garden",
+    "pi-package",
+    "coding-agent",
+    "openai-compatible",
+    "anthropic-compatible",
+    "ai-router",
+    "service-account-impersonation"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('.test-dist', { recursive: true, force: true }); })\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
+    "check:confidentiality": "node scripts/check-confidentiality.mjs",
+    "verify": "npm run check:confidentiality && npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "google-auth-library": "^10.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}
