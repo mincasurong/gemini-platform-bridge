@@ -3,6 +3,7 @@ import http from "node:http";
 import { type CatalogModel, getMergedCatalog, resolveModel } from "../catalog/public-models.js";
 import type { BridgeConfig } from "../core/config.js";
 import { formatSafeError, redactSecrets } from "../core/dlp.js";
+import { createLogger, type StructuredLogger } from "../core/logger.js";
 import { assertLoopbackHost, ValidationError } from "../core/validation.js";
 import {
   anthropicMessagesToGeminiRequest,
@@ -32,12 +33,22 @@ import {
 } from "../protocols/platform-client.js";
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
+const REQUEST_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
 interface RouteContext {
   config: BridgeConfig;
   catalog: readonly CatalogModel[];
   client: PlatformClient;
   signal: AbortSignal;
+  requestId: string;
+}
+
+export function resolveRequestId(req: http.IncomingMessage): string {
+  const raw = req.headers["x-request-id"];
+  if (typeof raw === "string" && REQUEST_ID_RE.test(raw.trim())) {
+    return raw.trim();
+  }
+  return `req_${crypto.randomBytes(6).toString("hex")}`;
 }
 
 class HttpStatusError extends Error {
@@ -114,7 +125,12 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
   return parsed as Record<string, unknown>;
 }
 
-function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+function sendJson(
+  res: http.ServerResponse,
+  status: number,
+  payload: unknown,
+  requestId?: string
+): void {
   if (res.writableEnded || res.destroyed) {
     return;
   }
@@ -123,15 +139,21 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    ...(requestId ? { "X-Request-Id": requestId } : {}),
   });
   res.end(body);
 }
 
-function startSseResponse(res: http.ServerResponse, contentType = "text/event-stream; charset=utf-8"): void {
+function startSseResponse(
+  res: http.ServerResponse,
+  requestId?: string,
+  contentType = "text/event-stream; charset=utf-8"
+): void {
   res.writeHead(200, {
     "Content-Type": contentType,
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
+    ...(requestId ? { "X-Request-Id": requestId } : {}),
   });
 }
 
@@ -143,11 +165,11 @@ function writeSseData(res: http.ServerResponse, data: unknown): void {
   res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
-function sendSafeError(res: http.ServerResponse, err: unknown): void {
-  if (res.writableEnded || res.destroyed) {
-    return;
-  }
-
+function sendSafeError(
+  res: http.ServerResponse,
+  err: unknown,
+  requestId?: string
+): number {
   let status = 500;
   if (err instanceof HttpStatusError) {
     status = err.status;
@@ -162,21 +184,36 @@ function sendSafeError(res: http.ServerResponse, err: unknown): void {
     status = 401;
   }
 
+  if (res.writableEnded || res.destroyed) {
+    return status;
+  }
+
   const safeMessage = formatSafeError(err);
   const errorType = err instanceof Error ? err.name : "bridge_error";
   if (res.headersSent) {
-    writeSseEvent(res, "error", { type: "error", error: { message: safeMessage, type: errorType } });
+    writeSseEvent(res, "error", {
+      type: "error",
+      request_id: requestId,
+      error: { message: safeMessage, type: errorType },
+    });
     res.end();
-    return;
+    return status;
   }
 
-  sendJson(res, status, {
-    type: "error",
-    error: {
-      message: safeMessage,
-      type: errorType,
+  sendJson(
+    res,
+    status,
+    {
+      type: "error",
+      request_id: requestId,
+      error: {
+        message: safeMessage,
+        type: errorType,
+      },
     },
-  });
+    requestId
+  );
+  return status;
 }
 
 async function pipeWebBodyToNode(
@@ -202,13 +239,15 @@ async function pipeWebBodyToNode(
 async function proxyUpstreamResponse(
   upstream: Response,
   res: http.ServerResponse,
-  stream: boolean
+  stream: boolean,
+  requestId?: string
 ): Promise<void> {
   res.writeHead(upstream.status, {
     "Content-Type":
       upstream.headers.get("content-type") ??
       (stream ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8"),
     "Cache-Control": stream ? "no-cache, no-transform" : "no-store",
+    ...(requestId ? { "X-Request-Id": requestId } : {}),
   });
   if (upstream.body) {
     await pipeWebBodyToNode(upstream.body, res);
@@ -234,20 +273,20 @@ async function handleOpenAiChatRoute(
       body as unknown as Record<string, unknown>,
       ctx.signal
     );
-    await proxyUpstreamResponse(upstream, res, stream);
+    await proxyUpstreamResponse(upstream, res, stream, ctx.requestId);
     return;
   }
 
   const geminiBody = openAiChatToGeminiRequest(body);
   if (!stream) {
     const geminiRes = await ctx.client.generateContent(model, geminiBody, ctx.signal);
-    sendJson(res, 200, geminiResponseToOpenAiChat(geminiRes, model.id));
+    sendJson(res, 200, geminiResponseToOpenAiChat(geminiRes, model.id), ctx.requestId);
     return;
   }
 
   const completionId = `chatcmpl-${crypto.randomUUID()}`;
   const streamState = createGeminiOpenAiStreamState();
-  startSseResponse(res);
+  startSseResponse(res, ctx.requestId);
 
   for await (const chunk of ctx.client.streamGenerateContent(model, geminiBody, ctx.signal)) {
     const deltaObj = geminiChunkToOpenAiDelta(chunk, model.id, completionId, streamState);
@@ -270,13 +309,13 @@ async function handleOpenAiResponsesRoute(
   if (!chatReq.stream) {
     const geminiRes = await ctx.client.generateContent(model, geminiBody, ctx.signal);
     const chatRes = geminiResponseToOpenAiChat(geminiRes, model.id);
-    sendJson(res, 200, openAiChatToResponsesObject(chatRes));
+    sendJson(res, 200, openAiChatToResponsesObject(chatRes), ctx.requestId);
     return;
   }
 
   const responseId = `resp_${crypto.randomUUID()}`;
   const streamState = createGeminiOpenAiStreamState();
-  startSseResponse(res);
+  startSseResponse(res, ctx.requestId);
 
   writeSseEvent(res, "response.created", {
     type: "response.created",
@@ -342,18 +381,18 @@ async function handleAnthropicMessagesRoute(
 
   if (model.protocol === "anthropic") {
     const upstream = await ctx.client.anthropicRawPredict(model, cachedBody, stream, ctx.signal);
-    await proxyUpstreamResponse(upstream, res, stream);
+    await proxyUpstreamResponse(upstream, res, stream, ctx.requestId);
     return;
   }
 
   const geminiBody = anthropicMessagesToGeminiRequest(cachedBody);
   if (!stream) {
     const geminiRes = await ctx.client.generateContent(model, geminiBody, ctx.signal);
-    sendJson(res, 200, geminiResponseToAnthropicMessage(geminiRes, model.id));
+    sendJson(res, 200, geminiResponseToAnthropicMessage(geminiRes, model.id), ctx.requestId);
     return;
   }
 
-  startSseResponse(res);
+  startSseResponse(res, ctx.requestId);
   const chunks = ctx.client.streamGenerateContent(model, geminiBody, ctx.signal);
   for await (const sseEvent of streamGeminiAsAnthropicSse(chunks, model.id)) {
     writeSseEvent(res, sseEvent.event, sseEvent.data);
@@ -376,12 +415,12 @@ async function handleGeminiDeveloperRoute(
 
   if (parsedRoute.action === "generateContent") {
     const geminiRes = await ctx.client.generateContent(model, body, ctx.signal);
-    sendJson(res, 200, geminiRes);
+    sendJson(res, 200, geminiRes, ctx.requestId);
     return;
   }
 
   const upstream = await ctx.client.streamGenerateContentResponse(model, body, ctx.signal);
-  await proxyUpstreamResponse(upstream, res, true);
+  await proxyUpstreamResponse(upstream, res, true, ctx.requestId);
 }
 
 export interface RouterServerOptions {
@@ -393,6 +432,7 @@ export interface RouterServerOptions {
   catalog?: readonly CatalogModel[];
   platformClient?: PlatformClient;
   platformClientOptions?: Omit<PlatformClientOptions, "config">;
+  logger?: StructuredLogger;
 }
 
 export interface RunningBridgeServer {
@@ -409,10 +449,14 @@ export function createBridgeRequestHandler(options: {
   bearerToken: string;
   catalog: readonly CatalogModel[];
   client: PlatformClient;
+  logger?: StructuredLogger;
 }): http.RequestListener {
   const { config, bearerToken, catalog, client } = options;
+  const logger = options.logger ?? createLogger({ level: "silent" });
 
   return async (req, res) => {
+    const startedAt = Date.now();
+    const requestId = resolveRequestId(req);
     const controller = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) {
@@ -420,68 +464,100 @@ export function createBridgeRequestHandler(options: {
       }
     });
 
-    try {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      const pathname = url.pathname;
-      const method = (req.method ?? "GET").toUpperCase();
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pathname = url.pathname;
+    const method = (req.method ?? "GET").toUpperCase();
 
+    try {
       if (method === "GET" && pathname === "/health") {
-        sendJson(res, 200, { status: "ok", service: "gemini-platform-bridge" });
+        sendJson(res, 200, { status: "ok", service: "gemini-platform-bridge" }, requestId);
         return;
       }
 
       if (!verifyBearerTokenConstantTime(extractPresentedToken(req), bearerToken)) {
-        sendJson(res, 401, {
-          type: "error",
-          error: {
-            message: "Unauthorized: missing or invalid session bearer token.",
-            type: "authentication_error",
+        sendJson(
+          res,
+          401,
+          {
+            type: "error",
+            request_id: requestId,
+            error: {
+              message: "Unauthorized: missing or invalid session bearer token.",
+              type: "authentication_error",
+            },
           },
+          requestId
+        );
+        logger.info("request.unauthorized", {
+          requestId,
+          method,
+          path: pathname,
+          status: 401,
+          latencyMs: Date.now() - startedAt,
         });
         return;
       }
 
-      const routeCtx: RouteContext = { config, catalog, client, signal: controller.signal };
+      const routeCtx: RouteContext = {
+        config,
+        catalog,
+        client,
+        signal: controller.signal,
+        requestId,
+      };
 
       if (method === "GET" && pathname === "/v1/models") {
-        sendJson(res, 200, buildOpenAiModelsList(catalog));
-        return;
-      }
-      if (method === "POST" && pathname === "/v1/chat/completions") {
+        sendJson(res, 200, buildOpenAiModelsList(catalog), requestId);
+      } else if (method === "POST" && pathname === "/v1/chat/completions") {
         await handleOpenAiChatRoute(req, res, routeCtx);
-        return;
-      }
-      if (method === "POST" && pathname === "/v1/responses") {
+      } else if (method === "POST" && pathname === "/v1/responses") {
         await handleOpenAiResponsesRoute(req, res, routeCtx);
-        return;
-      }
-      if (method === "POST" && pathname === "/v1/images/generations") {
+      } else if (method === "POST" && pathname === "/v1/images/generations") {
         const body = await readJsonBody(req);
         const result = await handleOpenAiImageGeneration(body, client, catalog, controller.signal);
-        sendJson(res, 200, result);
-        return;
-      }
-      if (method === "POST" && pathname === "/v1/messages") {
+        sendJson(res, 200, result, requestId);
+      } else if (method === "POST" && pathname === "/v1/messages") {
         await handleAnthropicMessagesRoute(req, res, routeCtx);
-        return;
-      }
-      if (
+      } else if (
         method === "POST" &&
         (pathname.startsWith("/v1beta/models/") || pathname.startsWith("/v1/models/"))
       ) {
         await handleGeminiDeveloperRoute(pathname, req, res, routeCtx);
-        return;
+      } else {
+        sendJson(
+          res,
+          404,
+          {
+            type: "error",
+            request_id: requestId,
+            error: {
+              message: redactSecrets(`Route not found: ${method} ${pathname}`),
+              type: "not_found_error",
+            },
+          },
+          requestId
+        );
       }
 
-      sendJson(res, 404, {
-        type: "error",
-        error: {
-          message: redactSecrets(`Route not found: ${method} ${pathname}`),
-          type: "not_found_error",
-        },
+      logger.info("request.completed", {
+        requestId,
+        method,
+        path: pathname,
+        location: config.location,
+        status: res.statusCode,
+        latencyMs: Date.now() - startedAt,
       });
     } catch (err) {
-      sendSafeError(res, err);
+      const status = sendSafeError(res, err, requestId);
+      logger.error("request.failed", {
+        requestId,
+        method,
+        path: pathname,
+        location: config.location,
+        status,
+        latencyMs: Date.now() - startedAt,
+        error: formatSafeError(err),
+      });
     }
   };
 }
@@ -493,6 +569,7 @@ export async function startBridgeServer(
   const requestedPort = options.port ?? options.config.port ?? 8787;
   const bearerToken = options.bearerToken ?? generateEphemeralToken();
   const catalog = options.catalog ?? getMergedCatalog({ configDir: options.configDir });
+  const logger = options.logger ?? createLogger({ level: "silent" });
   const client =
     options.platformClient ??
     new PlatformClient({
@@ -501,8 +578,11 @@ export async function startBridgeServer(
     });
 
   const server = http.createServer(
-    createBridgeRequestHandler({ config: options.config, bearerToken, catalog, client })
+    createBridgeRequestHandler({ config: options.config, bearerToken, catalog, client, logger })
   );
+  server.headersTimeout = 30_000;
+  server.keepAliveTimeout = 65_000;
+  server.requestTimeout = 300_000;
 
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => {

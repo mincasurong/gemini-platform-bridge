@@ -11,7 +11,7 @@ import {
 } from "../core/validation.js";
 import type { CatalogModel } from "../catalog/public-models.js";
 
-export const PACKAGE_VERSION = "0.1.0";
+export const PACKAGE_VERSION = "0.1.1";
 
 export class UpstreamApiError extends Error {
   readonly status: number;

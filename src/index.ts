@@ -1,5 +1,6 @@
 export * from "./core/validation.js";
 export * from "./core/dlp.js";
+export * from "./core/logger.js";
 export * from "./core/config.js";
 export * from "./core/auth.js";
 export * from "./core/retry.js";

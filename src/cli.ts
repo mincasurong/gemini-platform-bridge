@@ -5,6 +5,7 @@ import { getMergedCatalog } from "./catalog/public-models.js";
 import { discoverExistingAdcFile, resolveAuthClient } from "./core/auth.js";
 import { type BridgeConfig, getConfigFilePath, loadConfig } from "./core/config.js";
 import { formatSafeError } from "./core/dlp.js";
+import { createLogger, type LogLevel, parseLogLevel } from "./core/logger.js";
 import {
   assertLoopbackHost,
   getPlatformHost,
@@ -34,6 +35,7 @@ interface CliFlags {
   port?: number;
   host?: string;
   saName?: string;
+  logLevel?: LogLevel;
   json?: boolean;
   help?: boolean;
   version?: boolean;
@@ -101,6 +103,9 @@ export function parseCliArgs(argv: string[]): { command: string; positionals: st
       case "--sa-name":
         flags.saName = takeValue();
         break;
+      case "--log-level":
+        flags.logLevel = parseLogLevel(takeValue());
+        break;
       default:
         if (arg.startsWith("-")) {
           throw new Error(`Unknown option: ${arg}`);
@@ -154,6 +159,7 @@ Global Options:
   --cache-ttl <ttl>       Anthropic prompt cache TTL: 5m | 1h | off
   --tracking-id <id>      Optional Usage Attribution Tracking ID
   --port <num>            Loopback port for serve (default: 8787)
+  --log-level <lvl>       Structured stderr logs: silent | error | info | debug (default: error)
   --json                  Output structured JSON where supported
   -v, --version           Show version
   -h, --help              Show this help
@@ -213,10 +219,23 @@ async function runServe(flags: CliFlags): Promise<void> {
     projectId: config.projectId,
   });
 
+  const logger = createLogger({ level: flags.logLevel });
   const running = await startBridgeServer({
     config,
     host,
     port: config.port,
+    logger,
+    platformClientOptions: {
+      retryOptions: {
+        onRetry: (info) =>
+          logger.info("upstream.retry", {
+            attempt: info.attempt,
+            delayMs: info.delayMs,
+            status: info.status,
+            reason: info.reason,
+          }),
+      },
+    },
   });
 
   if (flags.json) {

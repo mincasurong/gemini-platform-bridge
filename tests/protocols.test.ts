@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { PUBLIC_MODELS } from "../src/catalog/public-models.js";
 import type { BridgeConfig } from "../src/core/config.js";
+import { createLogger } from "../src/core/logger.js";
 import {
   anthropicMessagesToGeminiRequest,
   applyPromptCacheTtl,
@@ -382,11 +383,13 @@ describe("hardened 127.0.0.1 loopback router end-to-end (mocked Gemini platform 
       );
     };
 
+    const logLines: string[] = [];
     const server = await startBridgeServer({
       config: TEST_CONFIG,
       host: "127.0.0.1",
       port: 0,
       catalog: PUBLIC_MODELS,
+      logger: createLogger({ level: "info", sink: (l) => logLines.push(l) }),
       platformClientOptions: {
         fetchImpl: mockFetch,
         authHeadersProvider: async () => ({
@@ -418,22 +421,30 @@ describe("hardened 127.0.0.1 loopback router end-to-end (mocked Gemini platform 
       const modelsJson = (await modelsRes.json()) as { data: Array<{ id: string }> };
       assert.ok(modelsJson.data.some((m) => m.id === "gemini-2.5-flash"));
 
-      // 4. POST /v1/chat/completions (non-streaming)
+      // 4. POST /v1/chat/completions (non-streaming + X-Request-Id correlation)
       const chatRes = await fetch(`${server.baseUrl}/v1/chat/completions`, {
         method: "POST",
-        headers: { ...authHeader, "Content-Type": "application/json" },
+        headers: {
+          ...authHeader,
+          "Content-Type": "application/json",
+          "X-Request-Id": "eval-trace-42",
+        },
         body: JSON.stringify({
           model: "gemini-2.5-flash",
           messages: [{ role: "user", content: "Ping" }],
         }),
       });
       assert.equal(chatRes.status, 200);
+      assert.equal(chatRes.headers.get("x-request-id"), "eval-trace-42");
       const chatJson = (await chatRes.json()) as { choices: Array<{ message: { content: string } }> };
       assert.equal(chatJson.choices[0]!.message.content, "Gemini platform OK");
       assert.ok(capturedCalls[0]!.url.startsWith("https://eu-aiplatform.googleapis.com/"));
       assert.equal(
         capturedCalls[0]!.headers["x-goog-api-client"],
-        "gemini-platform-bridge/0.1.0 gpb-track/team-platform-qa"
+        "gemini-platform-bridge/0.1.1 gpb-track/team-platform-qa"
+      );
+      assert.ok(
+        logLines.some((line) => line.includes('"requestId":"eval-trace-42"') && line.includes('"status":200'))
       );
 
       // 5. POST /v1/chat/completions (streaming SSE)

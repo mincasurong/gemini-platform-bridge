@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report a bug in protocol translation, fail-closed auth, CLI, or Pi extension
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Security reminder:** Never paste OAuth tokens (`ya29.*`), API keys, PEM keys, or private GCP project IDs."
+  - type: input
+    id: version
+    attributes:
+      label: Package & Node.js Version
+      placeholder: "gpb 0.1.1, Node v22.x, OS"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - OpenAI Router (/v1/chat/completions, /v1/responses, /v1/images/generations)
+        - Anthropic Router (/v1/messages)
+        - Gemini Developer API Router (/v1 & /v1beta)
+        - Fail-Closed Auth (adc / impersonate / sa-key)
+        - Native Pi Extension (/gcp-setup)
+        - CLI (serve / setup / doctor / init-sa / models)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps & Expected vs. Actual Behavior
+      placeholder: "Include exact command/request (with placeholder project ID) and observed HTTP status / X-Request-Id."
+    validations:
+      required: true

@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new harness integration, protocol feature, or Google Cloud Gemini platform capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement / Engineering Use Case
+      placeholder: "Describe the SWE/MLE workflow or harness gap this addresses."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      placeholder: "Outline the API/CLI/config behavior while preserving fail-closed security and public-only catalog invariants."
+    validations:
+      required: true

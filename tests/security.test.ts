@@ -13,6 +13,7 @@ import {
   resolveAuthClient,
 } from "../src/core/auth.js";
 import { formatSafeError, redactObject, redactSecrets } from "../src/core/dlp.js";
+import { createLogger, parseLogLevel } from "../src/core/logger.js";
 import {
   assertLoopbackHost,
   buildOpenAiMaasUrl,
@@ -358,5 +359,26 @@ describe("DLP secret redaction & constant-time bearer auth", () => {
     assert.equal(verifyBearerTokenConstantTime(t2, t1), false);
     assert.equal(verifyBearerTokenConstantTime(undefined, t1), false);
     assert.equal(verifyBearerTokenConstantTime("short", t1), false);
+  });
+
+  it("emits DLP-redacted structured JSON logs and respects log levels", () => {
+    assert.equal(parseLogLevel("INFO"), "info");
+    assert.equal(parseLogLevel("invalid", "error"), "error");
+
+    const lines: string[] = [];
+    const logger = createLogger({ level: "info", sink: (line) => lines.push(line) });
+    const fakeToken = ["ya29.", "A0FakeLogSecret1234567890"].join("");
+    logger.debug("should.not.log", { a: 1 });
+    logger.info("request.completed", {
+      requestId: "req_123",
+      authorization: `Bearer ${fakeToken}`,
+      detail: `token=${fakeToken}`,
+    });
+
+    assert.equal(lines.length, 1);
+    const parsed = JSON.parse(lines[0]!) as Record<string, unknown>;
+    assert.equal(parsed.event, "request.completed");
+    assert.equal(parsed.authorization, "[REDACTED]");
+    assert.ok(!String(parsed.detail).includes(fakeToken));
   });
 });
