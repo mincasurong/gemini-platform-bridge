@@ -8,7 +8,7 @@ export interface ParsedGeminiRoute {
 }
 
 const GEMINI_ROUTE_RE =
-  /^\/v1beta\/models\/([^/?#]+):(generateContent|streamGenerateContent)$/;
+  /^\/v1(?:beta)?\/models\/([^/?#:]+):(generateContent|streamGenerateContent)$/;
 
 export function parseGeminiDeveloperRoute(pathname: string): ParsedGeminiRoute | undefined {
   const match = GEMINI_ROUTE_RE.exec(pathname);

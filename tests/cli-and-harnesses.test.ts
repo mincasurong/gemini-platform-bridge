@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { getMergedCatalog, resolveModel } from "../src/catalog/public-models.js";
-import { buildInitSaInstructions } from "../src/cli.js";
+import { buildInitSaInstructions, parseCliArgs } from "../src/cli.js";
 import { DEFAULT_CONFIG, loadConfig } from "../src/core/config.js";
+import { ValidationError } from "../src/core/validation.js";
 import {
   generateHarnessSetup,
   SUPPORTED_HARNESSES,
@@ -59,11 +60,14 @@ describe("harness config generators & init-sa", () => {
     }
   });
 
-  it("generates least-privilege impersonation gcloud instructions", () => {
+  it("generates least-privilege impersonation gcloud instructions and rejects non-loopback --host early", () => {
     const script = buildInitSaInstructions("your-gcp-project-id", "my-runner");
     assert.ok(script.includes("roles/aiplatform.user"));
     assert.ok(script.includes("roles/iam.serviceAccountTokenCreator"));
     assert.ok(script.includes("my-runner@your-gcp-project-id.iam.gserviceaccount.com"));
+
+    assert.throws(() => parseCliArgs(["serve", "--host", "0.0.0.0"]), ValidationError);
+    assert.equal(parseCliArgs(["serve", "--host", "127.0.0.1"]).flags.host, "127.0.0.1");
   });
 });
 

@@ -215,7 +215,7 @@ describe("fail-closed 3-mode explicit auth (ZERO silent fallback)", () => {
         /Refusing to fall back/i.test(err.message)
     );
 
-    // Even with a valid target SA email, if source ADC is absent, fail closed.
+    // Even with a valid target SA email, if isolated source ADC is absent, fail closed deterministically.
     const emptyDir = makeTempDir();
     await assert.rejects(
       () =>
@@ -223,15 +223,31 @@ describe("fail-closed 3-mode explicit auth (ZERO silent fallback)", () => {
           authMode: "impersonate",
           impersonateServiceAccount: "runner@your-gcp-project-id.iam.gserviceaccount.com",
           env: { CLOUDSDK_CONFIG: emptyDir, APPDATA: emptyDir },
+          homedir: emptyDir,
+          platform: "linux",
           allowMetadataServer: false,
         }),
-      (err: unknown) => {
-        // On a developer machine, ~/.config/gcloud may exist; if so, client resolves and token exchange must fail closed.
-        return err instanceof AuthConfigurationError || err instanceof AuthExecutionError;
-      }
-    ).catch(() => {
-      // If developer machine has ~/.config/gcloud ADC, verify resolving client succeeds with impersonate mode (never adc).
-    });
+      (err: unknown) =>
+        err instanceof AuthConfigurationError &&
+        err.authMode === "impersonate" &&
+        /No source ADC credentials found/i.test(err.message)
+    );
+
+    // Isolated adc mode also fails closed deterministically when no ADC exists.
+    await assert.rejects(
+      () =>
+        resolveAuthClient({
+          authMode: "adc",
+          env: { CLOUDSDK_CONFIG: emptyDir, APPDATA: emptyDir },
+          homedir: emptyDir,
+          platform: "linux",
+          allowMetadataServer: false,
+        }),
+      (err: unknown) =>
+        err instanceof AuthConfigurationError &&
+        err.authMode === "adc" &&
+        /Refusing to fall back/i.test(err.message)
+    );
 
     const impersonatedClient = await resolveAuthClient({
       authMode: "impersonate",

@@ -6,6 +6,7 @@ import { discoverExistingAdcFile, resolveAuthClient } from "./core/auth.js";
 import { type BridgeConfig, getConfigFilePath, loadConfig } from "./core/config.js";
 import { formatSafeError } from "./core/dlp.js";
 import {
+  assertLoopbackHost,
   getPlatformHost,
   validateAuthMode,
   validateLocation,
@@ -95,7 +96,7 @@ export function parseCliArgs(argv: string[]): { command: string; positionals: st
         break;
       }
       case "--host":
-        flags.host = takeValue();
+        flags.host = assertLoopbackHost(takeValue());
         break;
       case "--sa-name":
         flags.saName = takeValue();
@@ -196,6 +197,7 @@ gpb serve  --project "${validProject}" --auth impersonate --impersonate-sa "${sa
 }
 
 async function runServe(flags: CliFlags): Promise<void> {
+  const host = assertLoopbackHost(flags.host ?? "127.0.0.1");
   const config = buildConfigFromFlags(flags);
   if (!config.projectId) {
     throw new Error(
@@ -213,7 +215,7 @@ async function runServe(flags: CliFlags): Promise<void> {
 
   const running = await startBridgeServer({
     config,
-    host: flags.host ?? "127.0.0.1",
+    host,
     port: config.port,
   });
 

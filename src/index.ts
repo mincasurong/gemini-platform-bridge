@@ -5,6 +5,7 @@ export * from "./core/auth.js";
 export * from "./core/retry.js";
 export * from "./catalog/public-models.js";
 export * from "./protocols/platform-client.js";
+export * from "./protocols/gemini-schema.js";
 export * from "./protocols/openai-adapter.js";
 export * from "./protocols/anthropic-adapter.js";
 export * from "./protocols/gemini-adapter.js";

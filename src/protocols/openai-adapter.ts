@@ -1,18 +1,25 @@
 import crypto from "node:crypto";
 import type { CatalogModel } from "../catalog/public-models.js";
 import { resolveModel } from "../catalog/public-models.js";
+import {
+  appendGeminiContentTurn,
+  type GeminiContentTurn,
+  sanitizeGeminiFunctionParameters,
+} from "./gemini-schema.js";
 import type { PlatformClient } from "./platform-client.js";
+
+export interface OpenAiToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
 
 export interface OpenAiChatMessage {
   role: "system" | "developer" | "user" | "assistant" | "tool";
   content?: string | Array<Record<string, unknown>> | null;
   name?: string;
   tool_call_id?: string;
-  tool_calls?: Array<{
-    id: string;
-    type: "function";
-    function: { name: string; arguments: string };
-  }>;
+  tool_calls?: OpenAiToolCall[];
 }
 
 export interface OpenAiChatRequest {
@@ -33,6 +40,20 @@ export interface OpenAiChatRequest {
   reasoning_effort?: "low" | "medium" | "high";
 }
 
+export interface GeminiOpenAiStreamState {
+  toolIndex: number;
+  sawToolCall: boolean;
+  sentRole: boolean;
+}
+
+export function createGeminiOpenAiStreamState(): GeminiOpenAiStreamState {
+  return {
+    toolIndex: 0,
+    sawToolCall: false,
+    sentRole: false,
+  };
+}
+
 function extractTextFromContent(content: OpenAiChatMessage["content"]): string {
   if (typeof content === "string") {
     return content;
@@ -42,10 +63,7 @@ function extractTextFromContent(content: OpenAiChatMessage["content"]): string {
   }
   return content
     .map((part) => {
-      if (part.type === "text" && typeof part.text === "string") {
-        return part.text;
-      }
-      if (part.type === "input_text" && typeof part.text === "string") {
+      if ((part.type === "text" || part.type === "input_text" || part.type === "output_text") && typeof part.text === "string") {
         return part.text;
       }
       return "";
@@ -66,7 +84,7 @@ function convertContentPartsToGemini(
 
   const parts: Array<Record<string, unknown>> = [];
   for (const part of content) {
-    if ((part.type === "text" || part.type === "input_text") && typeof part.text === "string") {
+    if ((part.type === "text" || part.type === "input_text" || part.type === "output_text") && typeof part.text === "string") {
       parts.push({ text: part.text });
     } else if (part.type === "image_url" && typeof part.image_url === "object" && part.image_url) {
       const url = (part.image_url as { url?: unknown }).url;
@@ -107,7 +125,7 @@ function safeJsonParseObject(raw: string): Record<string, unknown> {
 
 export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string, unknown> {
   const systemTexts: string[] = [];
-  const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+  const contents: GeminiContentTurn[] = [];
   const toolCallNameById = new Map<string, string>();
 
   for (const msg of req.messages ?? []) {
@@ -120,10 +138,7 @@ export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string
     }
 
     if (msg.role === "user") {
-      const parts = convertContentPartsToGemini(msg.content);
-      if (parts.length > 0) {
-        contents.push({ role: "user", parts });
-      }
+      appendGeminiContentTurn(contents, "user", convertContentPartsToGemini(msg.content));
       continue;
     }
 
@@ -140,9 +155,7 @@ export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string
           });
         }
       }
-      if (parts.length > 0) {
-        contents.push({ role: "model", parts });
-      }
+      appendGeminiContentTurn(contents, "model", parts);
       continue;
     }
 
@@ -152,17 +165,14 @@ export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string
         (msg.tool_call_id ? toolCallNameById.get(msg.tool_call_id) : undefined) ??
         "tool";
       const responsePayload = safeJsonParseObject(extractTextFromContent(msg.content));
-      contents.push({
-        role: "user",
-        parts: [
-          {
-            functionResponse: {
-              name: fnName,
-              response: responsePayload,
-            },
+      appendGeminiContentTurn(contents, "user", [
+        {
+          functionResponse: {
+            name: fnName,
+            response: responsePayload,
           },
-        ],
-      });
+        },
+      ]);
     }
   }
 
@@ -184,7 +194,9 @@ export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string
     generationConfig.responseMimeType = "application/json";
   } else if (req.response_format?.type === "json_schema" && req.response_format.json_schema?.schema) {
     generationConfig.responseMimeType = "application/json";
-    generationConfig.responseSchema = req.response_format.json_schema.schema;
+    generationConfig.responseSchema = sanitizeGeminiFunctionParameters(
+      req.response_format.json_schema.schema
+    );
   }
   if (req.reasoning_effort) {
     const budgetMap = { low: 1024, medium: 8192, high: 24576 } as const;
@@ -194,9 +206,7 @@ export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string
     };
   }
 
-  const geminiReq: Record<string, unknown> = {
-    contents,
-  };
+  const geminiReq: Record<string, unknown> = { contents };
   if (systemTexts.length > 0) {
     geminiReq.systemInstruction = {
       parts: [{ text: systemTexts.join("\n\n") }],
@@ -214,7 +224,7 @@ export function openAiChatToGeminiRequest(req: OpenAiChatRequest): Record<string
           .map((t) => ({
             name: t.function.name,
             description: t.function.description ?? "",
-            parameters: t.function.parameters ?? { type: "object", properties: {} },
+            parameters: sanitizeGeminiFunctionParameters(t.function.parameters),
           })),
       },
     ];
@@ -244,6 +254,9 @@ function mapGeminiFinishReason(
   reason: unknown,
   hasToolCalls: boolean
 ): "stop" | "length" | "content_filter" | "tool_calls" | null {
+  if (!reason) {
+    return null;
+  }
   if (hasToolCalls) {
     return "tool_calls";
   }
@@ -252,7 +265,7 @@ function mapGeminiFinishReason(
   if (reason === "SAFETY" || reason === "RECITATION" || reason === "BLOCKLIST") {
     return "content_filter";
   }
-  return reason ? "stop" : null;
+  return "stop";
 }
 
 function extractUsage(geminiRes: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -290,11 +303,7 @@ export function geminiResponseToOpenAiChat(
 
   let text = "";
   let reasoning = "";
-  const toolCalls: Array<{
-    id: string;
-    type: "function";
-    function: { name: string; arguments: string };
-  }> = [];
+  const toolCalls: OpenAiToolCall[] = [];
 
   for (const part of parts) {
     if (typeof part.text === "string") {
@@ -337,7 +346,7 @@ export function geminiResponseToOpenAiChat(
       {
         index: 0,
         message,
-        finish_reason: mapGeminiFinishReason(first.finishReason, toolCalls.length > 0) ?? "stop",
+        finish_reason: mapGeminiFinishReason(first.finishReason ?? "STOP", toolCalls.length > 0) ?? "stop",
       },
     ],
     ...(usage ? { usage } : {}),
@@ -348,7 +357,7 @@ export function geminiChunkToOpenAiDelta(
   chunk: Record<string, unknown>,
   modelId: string,
   completionId: string,
-  toolIndexCounter: { value: number }
+  state: GeminiOpenAiStreamState
 ): Record<string, unknown> {
   const candidates = Array.isArray(chunk.candidates)
     ? (chunk.candidates as Array<Record<string, unknown>>)
@@ -372,8 +381,9 @@ export function geminiChunkToOpenAiDelta(
       }
     } else if (part.functionCall && typeof part.functionCall === "object") {
       const fc = part.functionCall as { name?: string; args?: unknown };
+      state.sawToolCall = true;
       toolCalls.push({
-        index: toolIndexCounter.value++,
+        index: state.toolIndex++,
         id: `call_${crypto.randomBytes(8).toString("hex")}`,
         type: "function",
         function: {
@@ -385,6 +395,10 @@ export function geminiChunkToOpenAiDelta(
   }
 
   const delta: Record<string, unknown> = {};
+  if (!state.sentRole) {
+    delta.role = "assistant";
+    state.sentRole = true;
+  }
   if (text) {
     delta.content = text;
   }
@@ -405,7 +419,7 @@ export function geminiChunkToOpenAiDelta(
       {
         index: 0,
         delta,
-        finish_reason: mapGeminiFinishReason(first.finishReason, toolCalls.length > 0),
+        finish_reason: mapGeminiFinishReason(first.finishReason, state.sawToolCall),
       },
     ],
     ...(usage ? { usage } : {}),
@@ -429,17 +443,51 @@ export function openAiResponsesToChatRequest(
     for (const item of input) {
       if (typeof item === "string") {
         messages.push({ role: "user", content: item });
-      } else if (typeof item === "object" && item !== null) {
-        const rec = item as Record<string, unknown>;
-        const role =
-          rec.role === "system" || rec.role === "developer" || rec.role === "assistant"
-            ? rec.role
-            : "user";
-        messages.push({
-          role,
-          content: rec.content as OpenAiChatMessage["content"],
-        });
+        continue;
       }
+      if (typeof item !== "object" || item === null) {
+        continue;
+      }
+      const rec = item as Record<string, unknown>;
+      if (rec.type === "function_call" && typeof rec.name === "string") {
+        const callId =
+          typeof rec.call_id === "string"
+            ? rec.call_id
+            : typeof rec.id === "string"
+              ? rec.id
+              : `call_${crypto.randomBytes(6).toString("hex")}`;
+        const argsStr =
+          typeof rec.arguments === "string"
+            ? rec.arguments
+            : JSON.stringify(rec.arguments ?? {});
+        messages.push({
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: callId, type: "function", function: { name: rec.name, arguments: argsStr } }],
+        });
+        continue;
+      }
+      if (rec.type === "function_call_output") {
+        const callId = typeof rec.call_id === "string" ? rec.call_id : undefined;
+        const outputText =
+          typeof rec.output === "string" ? rec.output : JSON.stringify(rec.output ?? "");
+        messages.push({
+          role: "tool",
+          tool_call_id: callId,
+          name: typeof rec.name === "string" ? rec.name : undefined,
+          content: outputText,
+        });
+        continue;
+      }
+
+      const role =
+        rec.role === "system" || rec.role === "developer" || rec.role === "assistant"
+          ? rec.role
+          : "user";
+      messages.push({
+        role,
+        content: rec.content as OpenAiChatMessage["content"],
+      });
     }
   }
 
@@ -480,7 +528,30 @@ export function openAiChatToResponsesObject(
     : [];
   const msg = (choices[0]?.message as Record<string, unknown> | undefined) ?? {};
   const text = typeof msg.content === "string" ? msg.content : "";
+  const toolCalls = Array.isArray(msg.tool_calls) ? (msg.tool_calls as OpenAiToolCall[]) : [];
   const usage = chatRes.usage as Record<string, number> | undefined;
+
+  const output: Array<Record<string, unknown>> = [];
+  if (text || toolCalls.length === 0) {
+    output.push({
+      id: `msg_${crypto.randomBytes(8).toString("hex")}`,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text }],
+    });
+  }
+
+  for (const tc of toolCalls) {
+    output.push({
+      id: `fc_${crypto.randomBytes(8).toString("hex")}`,
+      type: "function_call",
+      call_id: tc.id,
+      name: tc.function.name,
+      arguments: tc.function.arguments,
+      status: "completed",
+    });
+  }
 
   return {
     id: responseId,
@@ -488,15 +559,7 @@ export function openAiChatToResponsesObject(
     created_at: Math.floor(Date.now() / 1000),
     status: "completed",
     model: chatRes.model,
-    output: [
-      {
-        id: `msg_${crypto.randomBytes(8).toString("hex")}`,
-        type: "message",
-        role: "assistant",
-        status: "completed",
-        content: [{ type: "output_text", text }],
-      },
-    ],
+    output,
     output_text: text,
     usage: usage
       ? {
@@ -565,7 +628,6 @@ export async function handleOpenAiImageGeneration(
     };
   }
 
-  // Native Gemini image generation (e.g., gemini-2.5-flash-image)
   const geminiRes = await client.generateContent(
     model,
     {

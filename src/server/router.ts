@@ -8,6 +8,7 @@ import {
   anthropicMessagesToGeminiRequest,
   applyPromptCacheTtl,
   geminiResponseToAnthropicMessage,
+  streamGeminiAsAnthropicSse,
 } from "../protocols/anthropic-adapter.js";
 import {
   parseGeminiDeveloperRoute,
@@ -15,6 +16,7 @@ import {
 } from "../protocols/gemini-adapter.js";
 import {
   buildOpenAiModelsList,
+  createGeminiOpenAiStreamState,
   geminiChunkToOpenAiDelta,
   geminiResponseToOpenAiChat,
   handleOpenAiImageGeneration,
@@ -30,6 +32,23 @@ import {
 } from "../protocols/platform-client.js";
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
+
+interface RouteContext {
+  config: BridgeConfig;
+  catalog: readonly CatalogModel[];
+  client: PlatformClient;
+  signal: AbortSignal;
+}
+
+class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.status = status;
+  }
+}
 
 export function generateEphemeralToken(): string {
   return `gpb_${crypto.randomBytes(32).toString("base64url")}`;
@@ -95,17 +114,10 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
   return parsed as Record<string, unknown>;
 }
 
-class HttpStatusError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "HttpStatusError";
-    this.status = status;
-  }
-}
-
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded || res.destroyed) {
+    return;
+  }
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -115,7 +127,27 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(body);
 }
 
+function startSseResponse(res: http.ServerResponse, contentType = "text/event-stream; charset=utf-8"): void {
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+  });
+}
+
+function writeSseEvent(res: http.ServerResponse, event: string, data: unknown): void {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function writeSseData(res: http.ServerResponse, data: unknown): void {
+  res.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
 function sendSafeError(res: http.ServerResponse, err: unknown): void {
+  if (res.writableEnded || res.destroyed) {
+    return;
+  }
+
   let status = 500;
   if (err instanceof HttpStatusError) {
     status = err.status;
@@ -123,22 +155,26 @@ function sendSafeError(res: http.ServerResponse, err: unknown): void {
     status = err.status;
   } else if (err instanceof ValidationError) {
     status = 400;
-  } else if (err instanceof Error && (err.name === "AuthConfigurationError" || err.name === "AuthExecutionError")) {
+  } else if (
+    err instanceof Error &&
+    (err.name === "AuthConfigurationError" || err.name === "AuthExecutionError")
+  ) {
     status = 401;
   }
 
   const safeMessage = formatSafeError(err);
+  const errorType = err instanceof Error ? err.name : "bridge_error";
   if (res.headersSent) {
-    // Mid-stream SSE error frame (redacted).
-    res.write(`event: error\ndata: ${JSON.stringify({ error: { message: safeMessage } })}\n\n`);
+    writeSseEvent(res, "error", { type: "error", error: { message: safeMessage, type: errorType } });
     res.end();
     return;
   }
 
   sendJson(res, status, {
+    type: "error",
     error: {
       message: safeMessage,
-      type: err instanceof Error ? err.name : "bridge_error",
+      type: errorType,
     },
   });
 }
@@ -154,13 +190,198 @@ async function pipeWebBodyToNode(
       if (done) {
         break;
       }
-      if (value) {
+      if (value && !res.destroyed && !res.writableEnded) {
         res.write(Buffer.from(value));
       }
     }
   } finally {
     reader.releaseLock();
   }
+}
+
+async function proxyUpstreamResponse(
+  upstream: Response,
+  res: http.ServerResponse,
+  stream: boolean
+): Promise<void> {
+  res.writeHead(upstream.status, {
+    "Content-Type":
+      upstream.headers.get("content-type") ??
+      (stream ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8"),
+    "Cache-Control": stream ? "no-cache, no-transform" : "no-store",
+  });
+  if (upstream.body) {
+    await pipeWebBodyToNode(upstream.body, res);
+  }
+  res.end();
+}
+
+async function handleOpenAiChatRoute(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  ctx: RouteContext
+): Promise<void> {
+  const body = (await readJsonBody(req)) as unknown as OpenAiChatRequest;
+  if (!body.model || typeof body.model !== "string") {
+    throw new HttpStatusError(400, 'Missing required "model" field.');
+  }
+
+  const model = resolveModel(body.model, ctx.catalog);
+  const stream = Boolean(body.stream);
+
+  if (model.protocol === "openai-maas") {
+    const upstream = await ctx.client.openAiMaasChat(
+      body as unknown as Record<string, unknown>,
+      ctx.signal
+    );
+    await proxyUpstreamResponse(upstream, res, stream);
+    return;
+  }
+
+  const geminiBody = openAiChatToGeminiRequest(body);
+  if (!stream) {
+    const geminiRes = await ctx.client.generateContent(model, geminiBody, ctx.signal);
+    sendJson(res, 200, geminiResponseToOpenAiChat(geminiRes, model.id));
+    return;
+  }
+
+  const completionId = `chatcmpl-${crypto.randomUUID()}`;
+  const streamState = createGeminiOpenAiStreamState();
+  startSseResponse(res);
+
+  for await (const chunk of ctx.client.streamGenerateContent(model, geminiBody, ctx.signal)) {
+    const deltaObj = geminiChunkToOpenAiDelta(chunk, model.id, completionId, streamState);
+    writeSseData(res, deltaObj);
+  }
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
+
+async function handleOpenAiResponsesRoute(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  ctx: RouteContext
+): Promise<void> {
+  const body = await readJsonBody(req);
+  const chatReq = openAiResponsesToChatRequest(body);
+  const model = resolveModel(chatReq.model, ctx.catalog);
+  const geminiBody = openAiChatToGeminiRequest(chatReq);
+
+  if (!chatReq.stream) {
+    const geminiRes = await ctx.client.generateContent(model, geminiBody, ctx.signal);
+    const chatRes = geminiResponseToOpenAiChat(geminiRes, model.id);
+    sendJson(res, 200, openAiChatToResponsesObject(chatRes));
+    return;
+  }
+
+  const responseId = `resp_${crypto.randomUUID()}`;
+  const streamState = createGeminiOpenAiStreamState();
+  startSseResponse(res);
+
+  writeSseEvent(res, "response.created", {
+    type: "response.created",
+    response: { id: responseId, status: "in_progress", model: model.id },
+  });
+
+  let fullText = "";
+  const collectedToolCalls: Array<Record<string, unknown>> = [];
+  for await (const chunk of ctx.client.streamGenerateContent(model, geminiBody, ctx.signal)) {
+    const deltaObj = geminiChunkToOpenAiDelta(chunk, model.id, responseId, streamState);
+    const choices = deltaObj.choices as Array<{
+      delta?: { content?: string; tool_calls?: Array<Record<string, unknown>> };
+    }>;
+    const piece = choices[0]?.delta?.content ?? "";
+    if (piece) {
+      fullText += piece;
+      writeSseEvent(res, "response.output_text.delta", {
+        type: "response.output_text.delta",
+        delta: piece,
+      });
+    }
+    if (Array.isArray(choices[0]?.delta?.tool_calls)) {
+      collectedToolCalls.push(...choices[0].delta.tool_calls);
+    }
+  }
+
+  const completed = openAiChatToResponsesObject(
+    {
+      model: model.id,
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: fullText,
+            ...(collectedToolCalls.length > 0 ? { tool_calls: collectedToolCalls } : {}),
+          },
+        },
+      ],
+    },
+    responseId
+  );
+  writeSseEvent(res, "response.completed", {
+    type: "response.completed",
+    response: completed,
+  });
+  res.end();
+}
+
+async function handleAnthropicMessagesRoute(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  ctx: RouteContext
+): Promise<void> {
+  const body = await readJsonBody(req);
+  const rawModel = typeof body.model === "string" ? body.model : "";
+  if (!rawModel) {
+    throw new HttpStatusError(400, 'Missing required "model" field.');
+  }
+
+  const model = resolveModel(rawModel, ctx.catalog);
+  const stream = Boolean(body.stream);
+  const cachedBody = applyPromptCacheTtl(body, ctx.config.promptCacheTtl);
+
+  if (model.protocol === "anthropic") {
+    const upstream = await ctx.client.anthropicRawPredict(model, cachedBody, stream, ctx.signal);
+    await proxyUpstreamResponse(upstream, res, stream);
+    return;
+  }
+
+  const geminiBody = anthropicMessagesToGeminiRequest(cachedBody);
+  if (!stream) {
+    const geminiRes = await ctx.client.generateContent(model, geminiBody, ctx.signal);
+    sendJson(res, 200, geminiResponseToAnthropicMessage(geminiRes, model.id));
+    return;
+  }
+
+  startSseResponse(res);
+  const chunks = ctx.client.streamGenerateContent(model, geminiBody, ctx.signal);
+  for await (const sseEvent of streamGeminiAsAnthropicSse(chunks, model.id)) {
+    writeSseEvent(res, sseEvent.event, sseEvent.data);
+  }
+  res.end();
+}
+
+async function handleGeminiDeveloperRoute(
+  pathname: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  ctx: RouteContext
+): Promise<void> {
+  const parsedRoute = parseGeminiDeveloperRoute(pathname);
+  if (!parsedRoute) {
+    throw new HttpStatusError(404, `Unsupported Gemini Developer API route: ${pathname}`);
+  }
+  const model = resolveGeminiDeveloperModel(parsedRoute.modelId, ctx.catalog);
+  const body = await readJsonBody(req);
+
+  if (parsedRoute.action === "generateContent") {
+    const geminiRes = await ctx.client.generateContent(model, body, ctx.signal);
+    sendJson(res, 200, geminiRes);
+    return;
+  }
+
+  const upstream = await ctx.client.streamGenerateContentResponse(model, body, ctx.signal);
+  await proxyUpstreamResponse(upstream, res, true);
 }
 
 export interface RouterServerOptions {
@@ -205,16 +426,13 @@ export function createBridgeRequestHandler(options: {
       const method = (req.method ?? "GET").toUpperCase();
 
       if (method === "GET" && pathname === "/health") {
-        sendJson(res, 200, {
-          status: "ok",
-          service: "gemini-platform-bridge",
-        });
+        sendJson(res, 200, { status: "ok", service: "gemini-platform-bridge" });
         return;
       }
 
-      const presented = extractPresentedToken(req);
-      if (!verifyBearerTokenConstantTime(presented, bearerToken)) {
+      if (!verifyBearerTokenConstantTime(extractPresentedToken(req), bearerToken)) {
         sendJson(res, 401, {
+          type: "error",
           error: {
             message: "Unauthorized: missing or invalid session bearer token.",
             type: "authentication_error",
@@ -223,265 +441,40 @@ export function createBridgeRequestHandler(options: {
         return;
       }
 
+      const routeCtx: RouteContext = { config, catalog, client, signal: controller.signal };
+
       if (method === "GET" && pathname === "/v1/models") {
         sendJson(res, 200, buildOpenAiModelsList(catalog));
         return;
       }
-
       if (method === "POST" && pathname === "/v1/chat/completions") {
-        const body = (await readJsonBody(req)) as unknown as OpenAiChatRequest;
-        if (!body.model || typeof body.model !== "string") {
-          throw new HttpStatusError(400, 'Missing required "model" field.');
-        }
-        const model = resolveModel(body.model, catalog);
-        const stream = Boolean(body.stream);
-
-        if (model.protocol === "openai-maas") {
-          const upstream = await client.openAiMaasChat(
-            body as unknown as Record<string, unknown>,
-            controller.signal
-          );
-          res.writeHead(upstream.status, {
-            "Content-Type":
-              upstream.headers.get("content-type") ??
-              (stream ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8"),
-            "Cache-Control": "no-store",
-          });
-          if (upstream.body) {
-            await pipeWebBodyToNode(upstream.body, res);
-          }
-          res.end();
-          return;
-        }
-
-        const geminiBody = openAiChatToGeminiRequest(body);
-        if (!stream) {
-          const geminiRes = await client.generateContent(model, geminiBody, controller.signal);
-          sendJson(res, 200, geminiResponseToOpenAiChat(geminiRes, model.id));
-          return;
-        }
-
-        const completionId = `chatcmpl-${crypto.randomUUID()}`;
-        const toolIndexCounter = { value: 0 };
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-        });
-
-        for await (const chunk of client.streamGenerateContent(
-          model,
-          geminiBody,
-          controller.signal
-        )) {
-          const deltaObj = geminiChunkToOpenAiDelta(chunk, model.id, completionId, toolIndexCounter);
-          res.write(`data: ${JSON.stringify(deltaObj)}\n\n`);
-        }
-        res.write("data: [DONE]\n\n");
-        res.end();
+        await handleOpenAiChatRoute(req, res, routeCtx);
         return;
       }
-
       if (method === "POST" && pathname === "/v1/responses") {
-        const body = await readJsonBody(req);
-        const chatReq = openAiResponsesToChatRequest(body);
-        const model = resolveModel(chatReq.model, catalog);
-        const geminiBody = openAiChatToGeminiRequest(chatReq);
-
-        if (!chatReq.stream) {
-          const geminiRes = await client.generateContent(model, geminiBody, controller.signal);
-          const chatRes = geminiResponseToOpenAiChat(geminiRes, model.id);
-          sendJson(res, 200, openAiChatToResponsesObject(chatRes));
-          return;
-        }
-
-        const responseId = `resp_${crypto.randomUUID()}`;
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-        });
-        res.write(
-          `event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: { id: responseId, status: "in_progress", model: model.id } })}\n\n`
-        );
-
-        let fullText = "";
-        for await (const chunk of client.streamGenerateContent(
-          model,
-          geminiBody,
-          controller.signal
-        )) {
-          const deltaObj = geminiChunkToOpenAiDelta(chunk, model.id, responseId, { value: 0 });
-          const choices = deltaObj.choices as Array<{ delta?: { content?: string } }>;
-          const piece = choices[0]?.delta?.content ?? "";
-          if (piece) {
-            fullText += piece;
-            res.write(
-              `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: piece })}\n\n`
-            );
-          }
-        }
-
-        const completed = openAiChatToResponsesObject(
-          {
-            model: model.id,
-            choices: [{ message: { role: "assistant", content: fullText } }],
-          },
-          responseId
-        );
-        res.write(
-          `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: completed })}\n\n`
-        );
-        res.end();
+        await handleOpenAiResponsesRoute(req, res, routeCtx);
         return;
       }
-
       if (method === "POST" && pathname === "/v1/images/generations") {
         const body = await readJsonBody(req);
         const result = await handleOpenAiImageGeneration(body, client, catalog, controller.signal);
         sendJson(res, 200, result);
         return;
       }
-
       if (method === "POST" && pathname === "/v1/messages") {
-        const body = await readJsonBody(req);
-        const rawModel = typeof body.model === "string" ? body.model : "";
-        if (!rawModel) {
-          throw new HttpStatusError(400, 'Missing required "model" field.');
-        }
-        const model = resolveModel(rawModel, catalog);
-        const stream = Boolean(body.stream);
-        const cachedBody = applyPromptCacheTtl(body, config.promptCacheTtl);
-
-        if (model.protocol === "anthropic") {
-          const upstream = await client.anthropicRawPredict(
-            model,
-            cachedBody,
-            stream,
-            controller.signal
-          );
-          res.writeHead(upstream.status, {
-            "Content-Type":
-              upstream.headers.get("content-type") ??
-              (stream ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8"),
-            "Cache-Control": "no-store",
-          });
-          if (upstream.body) {
-            await pipeWebBodyToNode(upstream.body, res);
-          }
-          res.end();
-          return;
-        }
-
-        const geminiBody = anthropicMessagesToGeminiRequest(cachedBody);
-        if (!stream) {
-          const geminiRes = await client.generateContent(model, geminiBody, controller.signal);
-          sendJson(res, 200, geminiResponseToAnthropicMessage(geminiRes, model.id));
-          return;
-        }
-
-        const messageId = `msg_${crypto.randomBytes(12).toString("hex")}`;
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-        });
-
-        res.write(
-          `event: message_start\ndata: ${JSON.stringify({
-            type: "message_start",
-            message: {
-              id: messageId,
-              type: "message",
-              role: "assistant",
-              model: model.id,
-              content: [],
-              stop_reason: null,
-              usage: { input_tokens: 0, output_tokens: 0 },
-            },
-          })}\n\n`
-        );
-        res.write(
-          `event: content_block_start\ndata: ${JSON.stringify({
-            type: "content_block_start",
-            index: 0,
-            content_block: { type: "text", text: "" },
-          })}\n\n`
-        );
-
-        let outputTokens = 0;
-        for await (const chunk of client.streamGenerateContent(
-          model,
-          geminiBody,
-          controller.signal
-        )) {
-          const msg = geminiResponseToAnthropicMessage(chunk, model.id, messageId);
-          const blocks = msg.content as Array<{ type: string; text?: string }>;
-          for (const block of blocks) {
-            if (block.type === "text" && block.text) {
-              res.write(
-                `event: content_block_delta\ndata: ${JSON.stringify({
-                  type: "content_block_delta",
-                  index: 0,
-                  delta: { type: "text_delta", text: block.text },
-                })}\n\n`
-              );
-            }
-          }
-          const usage = msg.usage as { output_tokens?: number } | undefined;
-          if (usage?.output_tokens) {
-            outputTokens = usage.output_tokens;
-          }
-        }
-
-        res.write(
-          `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`
-        );
-        res.write(
-          `event: message_delta\ndata: ${JSON.stringify({
-            type: "message_delta",
-            delta: { stop_reason: "end_turn", stop_sequence: null },
-            usage: { output_tokens: outputTokens },
-          })}\n\n`
-        );
-        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
-        res.end();
+        await handleAnthropicMessagesRoute(req, res, routeCtx);
         return;
       }
-
-      if (method === "POST" && pathname.startsWith("/v1beta/models/")) {
-        const parsedRoute = parseGeminiDeveloperRoute(pathname);
-        if (!parsedRoute) {
-          throw new HttpStatusError(404, `Unsupported Gemini Developer API route: ${pathname}`);
-        }
-        const model = resolveGeminiDeveloperModel(parsedRoute.modelId, catalog);
-        const body = await readJsonBody(req);
-
-        if (parsedRoute.action === "generateContent") {
-          const geminiRes = await client.generateContent(model, body, controller.signal);
-          sendJson(res, 200, geminiRes);
-          return;
-        }
-
-        const upstream = await client.streamGenerateContentResponse(
-          model,
-          body,
-          controller.signal
-        );
-        res.writeHead(200, {
-          "Content-Type":
-            upstream.headers.get("content-type") ?? "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-        });
-        if (upstream.body) {
-          await pipeWebBodyToNode(upstream.body, res);
-        }
-        res.end();
+      if (
+        method === "POST" &&
+        (pathname.startsWith("/v1beta/models/") || pathname.startsWith("/v1/models/"))
+      ) {
+        await handleGeminiDeveloperRoute(pathname, req, res, routeCtx);
         return;
       }
 
       sendJson(res, 404, {
+        type: "error",
         error: {
           message: redactSecrets(`Route not found: ${method} ${pathname}`),
           type: "not_found_error",
@@ -507,14 +500,9 @@ export async function startBridgeServer(
       ...options.platformClientOptions,
     });
 
-  const handler = createBridgeRequestHandler({
-    config: options.config,
-    bearerToken,
-    catalog,
-    client,
-  });
-
-  const server = http.createServer(handler);
+  const server = http.createServer(
+    createBridgeRequestHandler({ config: options.config, bearerToken, catalog, client })
+  );
 
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => {

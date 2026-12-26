@@ -45,6 +45,8 @@ export interface AuthConfig {
   saKeyPath?: string;
   projectId?: string;
   env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homedir?: string;
   /** Disable GCE/GKE metadata server probing in unit tests or offline environments. */
   allowMetadataServer?: boolean;
 }
@@ -61,6 +63,13 @@ interface ParsedCredentialFile {
   raw: Record<string, unknown>;
   filePath: string;
   fingerprint: string;
+}
+
+interface AdcSourceContext {
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  homedir: string;
+  allowMetadataServer: boolean;
 }
 
 const authClientPool = new Map<string, ResolvedAuthClient>();
@@ -198,10 +207,13 @@ async function isMetadataServerAvailable(allowMetadataServer: boolean): Promise<
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 500);
   try {
-    const res = await fetch("http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", {
-      headers: { "Metadata-Flavor": "Google" },
-      signal: controller.signal,
-    });
+    const res = await fetch(
+      "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email",
+      {
+        headers: { "Metadata-Flavor": "Google" },
+        signal: controller.signal,
+      }
+    );
     return res.ok;
   } catch {
     return false;
@@ -212,9 +224,7 @@ async function isMetadataServerAvailable(allowMetadataServer: boolean): Promise<
 
 function createAuthClientFromJson(cred: ParsedCredentialFile): AuthClient {
   // Construct GoogleAuth purely in-memory without ever mutating process.env.GOOGLE_APPLICATION_CREDENTIALS.
-  const googleAuth = new GoogleAuth({
-    scopes: [CLOUD_PLATFORM_SCOPE],
-  });
+  const googleAuth = new GoogleAuth({ scopes: [CLOUD_PLATFORM_SCOPE] });
   const client = googleAuth.fromJSON(cred.raw);
   if ("scopes" in client && !client.scopes) {
     (client as { scopes?: string[] }).scopes = [CLOUD_PLATFORM_SCOPE];
@@ -224,27 +234,28 @@ function createAuthClientFromJson(cred: ParsedCredentialFile): AuthClient {
 
 async function buildAdcSourceClient(
   authModeForErrors: AuthMode,
-  env: NodeJS.ProcessEnv,
-  allowMetadataServer: boolean
+  ctx: AdcSourceContext
 ): Promise<{ client: AuthClient; fingerprint: string; sourceDescription: string }> {
-  const adcFile = discoverExistingAdcFile(env);
+  const adcFile = discoverExistingAdcFile(ctx.env, ctx.platform, ctx.homedir);
   if (adcFile) {
-    const parsed = readAndValidateCredentialFile(adcFile, authModeForErrors, ALLOWED_CREDENTIAL_TYPES);
-    const client = createAuthClientFromJson(parsed);
+    const parsed = readAndValidateCredentialFile(
+      adcFile,
+      authModeForErrors,
+      ALLOWED_CREDENTIAL_TYPES
+    );
     return {
-      client,
+      client: createAuthClientFromJson(parsed),
       fingerprint: parsed.fingerprint,
       sourceDescription: `ADC (${parsed.type}) from ${parsed.filePath}`,
     };
   }
 
-  if (await isMetadataServerAvailable(allowMetadataServer)) {
+  if (await isMetadataServerAvailable(ctx.allowMetadataServer)) {
     const googleAuth = new GoogleAuth({ scopes: [CLOUD_PLATFORM_SCOPE] });
     const client = await googleAuth.getClient();
-    const fingerprint = computeCredentialFingerprint([authModeForErrors, "gce-metadata-server"]);
     return {
       client,
-      fingerprint,
+      fingerprint: computeCredentialFingerprint([authModeForErrors, "gce-metadata-server"]),
       sourceDescription: "ADC (Workload Identity / GCE Metadata Server)",
     };
   }
@@ -257,109 +268,110 @@ async function buildAdcSourceClient(
   );
 }
 
-export async function resolveAuthClient(config: AuthConfig): Promise<ResolvedAuthClient> {
-  const authMode = validateAuthMode(config.authMode);
-  const env = config.env ?? process.env;
-  const allowMetadataServer = config.allowMetadataServer ?? true;
-
-  if (authMode === "sa-key") {
-    if (!config.saKeyPath || !config.saKeyPath.trim()) {
-      throw new AuthConfigurationError(
-        "sa-key",
-        "Explicit `saKeyPath` (--sa-key or GPB_SA_KEY_PATH) is required when authMode is \"sa-key\". Refusing to fall back to ADC."
-      );
-    }
-
-    const parsed = readAndValidateCredentialFile(
-      config.saKeyPath,
+function resolveSaKeyClient(config: AuthConfig): ResolvedAuthClient {
+  if (!config.saKeyPath || !config.saKeyPath.trim()) {
+    throw new AuthConfigurationError(
       "sa-key",
-      new Set(["service_account"])
+      'Explicit `saKeyPath` (--sa-key or GPB_SA_KEY_PATH) is required when authMode is "sa-key". Refusing to fall back to ADC.'
     );
-    const cached = authClientPool.get(parsed.fingerprint);
-    if (cached) {
-      return cached;
-    }
-
-    const googleAuth = new GoogleAuth({
-      credentials: parsed.raw,
-      scopes: [CLOUD_PLATFORM_SCOPE],
-    });
-    const entry: ResolvedAuthClient = {
-      authMode: "sa-key",
-      fingerprint: parsed.fingerprint,
-      sourceDescription: `Service Account key (${String(parsed.raw.client_email)})`,
-      async getAccessToken(): Promise<string> {
-        try {
-          const token = await googleAuth.getAccessToken();
-          if (!token) {
-            throw new Error("Empty access token returned by GoogleAuth.");
-          }
-          return token;
-        } catch (err) {
-          throw new AuthExecutionError(
-            "sa-key",
-            `Service account key token exchange failed (fail-closed, no fallback): ${formatSafeError(err)}`
-          );
-        }
-      },
-    };
-    authClientPool.set(parsed.fingerprint, entry);
-    return entry;
   }
 
-  if (authMode === "impersonate") {
-    if (!config.impersonateServiceAccount || !config.impersonateServiceAccount.trim()) {
-      throw new AuthConfigurationError(
-        "impersonate",
-        "Explicit `impersonateServiceAccount` (--impersonate-sa or GPB_IMPERSONATE_SA) is required when authMode is \"impersonate\". Refusing to fall back to un-impersonated ADC."
-      );
-    }
-    const targetPrincipal = validateServiceAccountEmail(config.impersonateServiceAccount);
-    const source = await buildAdcSourceClient("impersonate", env, allowMetadataServer);
-    const fingerprint = computeCredentialFingerprint([
+  const parsed = readAndValidateCredentialFile(
+    config.saKeyPath,
+    "sa-key",
+    new Set(["service_account"])
+  );
+  const cached = authClientPool.get(parsed.fingerprint);
+  if (cached) {
+    return cached;
+  }
+
+  const googleAuth = new GoogleAuth({
+    credentials: parsed.raw,
+    scopes: [CLOUD_PLATFORM_SCOPE],
+  });
+  const entry: ResolvedAuthClient = {
+    authMode: "sa-key",
+    fingerprint: parsed.fingerprint,
+    sourceDescription: `Service Account key (${String(parsed.raw.client_email)})`,
+    async getAccessToken(): Promise<string> {
+      try {
+        const token = await googleAuth.getAccessToken();
+        if (!token) {
+          throw new Error("Empty access token returned by GoogleAuth.");
+        }
+        return token;
+      } catch (err) {
+        if (err instanceof AuthExecutionError) throw err;
+        throw new AuthExecutionError(
+          "sa-key",
+          `Service account key token exchange failed (fail-closed, no fallback): ${formatSafeError(err)}`
+        );
+      }
+    },
+  };
+  authClientPool.set(parsed.fingerprint, entry);
+  return entry;
+}
+
+async function resolveImpersonatedClient(
+  config: AuthConfig,
+  sourceCtx: AdcSourceContext
+): Promise<ResolvedAuthClient> {
+  if (!config.impersonateServiceAccount || !config.impersonateServiceAccount.trim()) {
+    throw new AuthConfigurationError(
       "impersonate",
-      source.fingerprint,
-      targetPrincipal,
-      CLOUD_PLATFORM_SCOPE,
-    ]);
-
-    const cached = authClientPool.get(fingerprint);
-    if (cached) {
-      return cached;
-    }
-
-    const impersonatedClient = new Impersonated({
-      sourceClient: source.client,
-      targetPrincipal,
-      targetScopes: [CLOUD_PLATFORM_SCOPE],
-      lifetime: 3600,
-    });
-
-    const entry: ResolvedAuthClient = {
-      authMode: "impersonate",
-      fingerprint,
-      sourceDescription: `Service Account Impersonation -> ${targetPrincipal} (via ${source.sourceDescription})`,
-      async getAccessToken(): Promise<string> {
-        try {
-          const response = await impersonatedClient.getAccessToken();
-          if (!response.token) {
-            throw new Error("Empty impersonated access token returned.");
-          }
-          return response.token;
-        } catch (err) {
-          throw new AuthExecutionError(
-            "impersonate",
-            `Service account impersonation for "${targetPrincipal}" failed (fail-closed, refusing to fall back to source ADC): ${formatSafeError(err)}. Verify roles/iam.serviceAccountTokenCreator with \`gpb init-sa\`.`
-          );
-        }
-      },
-    };
-    authClientPool.set(fingerprint, entry);
-    return entry;
+      'Explicit `impersonateServiceAccount` (--impersonate-sa or GPB_IMPERSONATE_SA) is required when authMode is "impersonate". Refusing to fall back to un-impersonated ADC.'
+    );
   }
 
-  // authMode === "adc"
-  const source = await buildAdcSourceClient("adc", env, allowMetadataServer);
+  const targetPrincipal = validateServiceAccountEmail(config.impersonateServiceAccount);
+  const source = await buildAdcSourceClient("impersonate", sourceCtx);
+  const fingerprint = computeCredentialFingerprint([
+    "impersonate",
+    source.fingerprint,
+    targetPrincipal,
+    CLOUD_PLATFORM_SCOPE,
+  ]);
+
+  const cached = authClientPool.get(fingerprint);
+  if (cached) {
+    return cached;
+  }
+
+  const impersonatedClient = new Impersonated({
+    sourceClient: source.client,
+    targetPrincipal,
+    targetScopes: [CLOUD_PLATFORM_SCOPE],
+    lifetime: 3600,
+  });
+
+  const entry: ResolvedAuthClient = {
+    authMode: "impersonate",
+    fingerprint,
+    sourceDescription: `Service Account Impersonation -> ${targetPrincipal} (via ${source.sourceDescription})`,
+    async getAccessToken(): Promise<string> {
+      try {
+        const response = await impersonatedClient.getAccessToken();
+        if (!response.token) {
+          throw new Error("Empty impersonated access token returned.");
+        }
+        return response.token;
+      } catch (err) {
+        if (err instanceof AuthExecutionError) throw err;
+        throw new AuthExecutionError(
+          "impersonate",
+          `Service account impersonation for "${targetPrincipal}" failed (fail-closed, refusing to fall back to source ADC): ${formatSafeError(err)}. Verify roles/iam.serviceAccountTokenCreator with \`gpb init-sa\`.`
+        );
+      }
+    },
+  };
+  authClientPool.set(fingerprint, entry);
+  return entry;
+}
+
+async function resolveAdcClient(sourceCtx: AdcSourceContext): Promise<ResolvedAuthClient> {
+  const source = await buildAdcSourceClient("adc", sourceCtx);
   const cached = authClientPool.get(source.fingerprint);
   if (cached) {
     return cached;
@@ -377,6 +389,7 @@ export async function resolveAuthClient(config: AuthConfig): Promise<ResolvedAut
         }
         return response.token;
       } catch (err) {
+        if (err instanceof AuthExecutionError) throw err;
         throw new AuthExecutionError(
           "adc",
           `ADC token refresh failed (fail-closed, no fallback): ${formatSafeError(err)}. Run \`gcloud auth application-default login\`.`
@@ -386,6 +399,24 @@ export async function resolveAuthClient(config: AuthConfig): Promise<ResolvedAut
   };
   authClientPool.set(source.fingerprint, entry);
   return entry;
+}
+
+export async function resolveAuthClient(config: AuthConfig): Promise<ResolvedAuthClient> {
+  const authMode = validateAuthMode(config.authMode);
+  const sourceCtx: AdcSourceContext = {
+    env: config.env ?? process.env,
+    platform: config.platform ?? process.platform,
+    homedir: config.homedir ?? os.homedir(),
+    allowMetadataServer: config.allowMetadataServer ?? true,
+  };
+
+  if (authMode === "sa-key") {
+    return resolveSaKeyClient(config);
+  }
+  if (authMode === "impersonate") {
+    return resolveImpersonatedClient(config, sourceCtx);
+  }
+  return resolveAdcClient(sourceCtx);
 }
 
 export async function getAuthHeaders(config: AuthConfig): Promise<Record<string, string>> {

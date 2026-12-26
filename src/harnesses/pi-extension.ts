@@ -129,6 +129,30 @@ export function parseGcpSetupArgs(args: string): ParsedSetupFlags {
   return out;
 }
 
+export function buildConfigUpdatesFromFlags(parsed: ParsedSetupFlags): Partial<BridgeConfig> {
+  const next: Partial<BridgeConfig> = parsed.reset
+    ? {
+        ...DEFAULT_CONFIG,
+        projectId: undefined,
+        impersonateServiceAccount: undefined,
+        saKeyPath: undefined,
+        trackingId: undefined,
+      }
+    : {};
+
+  if (parsed.projectId !== undefined) next.projectId = parsed.projectId;
+  if (parsed.location !== undefined) next.location = parsed.location;
+  if (parsed.authMode !== undefined) next.authMode = parsed.authMode;
+  if (parsed.impersonateServiceAccount !== undefined) {
+    next.impersonateServiceAccount = parsed.impersonateServiceAccount;
+  }
+  if (parsed.saKeyPath !== undefined) next.saKeyPath = parsed.saKeyPath;
+  if (parsed.promptCacheTtl !== undefined) next.promptCacheTtl = parsed.promptCacheTtl;
+  if (parsed.clearTrackingId) next.trackingId = undefined;
+  if (parsed.trackingId !== undefined) next.trackingId = parsed.trackingId;
+  return next;
+}
+
 export function formatSetupSummary(config: BridgeConfig): string {
   const lines = [
     "Google Cloud Gemini platform configuration:",
@@ -145,6 +169,83 @@ export function formatSetupSummary(config: BridgeConfig): string {
     `  Tracking ID: ${config.trackingId ?? "(none)"}`,
   ];
   return lines.join("\n");
+}
+
+async function promptInteractiveConfigUpdates(
+  current: BridgeConfig,
+  ui: PiUiContext
+): Promise<Partial<BridgeConfig> | undefined> {
+  if (!ui.select || !ui.input) {
+    return undefined;
+  }
+
+  const action = await ui.select(formatSetupSummary(current), [
+    "Keep current settings",
+    "Set GCP Project ID",
+    "Set Location (global / us / eu / regional)",
+    "Set Auth Mode (adc / impersonate / sa-key)",
+    "Set Prompt Cache TTL (5m / 1h / off)",
+    "Set Usage Attribution Tracking ID",
+  ]);
+
+  if (!action || action === "Keep current settings") {
+    return undefined;
+  }
+
+  const updates: Partial<BridgeConfig> = {};
+  if (action === "Set GCP Project ID") {
+    const val = await ui.input("Enter GCP Project ID", current.projectId ?? "your-gcp-project-id");
+    if (val) updates.projectId = validateProjectId(val);
+  } else if (action.startsWith("Set Location")) {
+    const choice = await ui.select("Select Gemini platform location", [
+      "global",
+      "us",
+      "eu",
+      "us-central1",
+      "europe-west4",
+      "asia-northeast3",
+      "Custom regional endpoint...",
+    ]);
+    if (choice === "Custom regional endpoint...") {
+      const custom = await ui.input("Enter regional location (e.g. us-east4)", current.location);
+      if (custom) updates.location = validateLocation(custom);
+    } else if (choice) {
+      updates.location = validateLocation(choice);
+    }
+  } else if (action.startsWith("Set Auth Mode")) {
+    const mode = await ui.select("Select fail-closed Auth Mode", ["adc", "impersonate", "sa-key"]);
+    if (mode) {
+      updates.authMode = validateAuthMode(mode);
+      if (updates.authMode === "impersonate") {
+        const sa = await ui.input(
+          "Enter target Service Account email",
+          current.impersonateServiceAccount ??
+            "gemini-runner@your-gcp-project-id.iam.gserviceaccount.com"
+        );
+        if (sa) updates.impersonateServiceAccount = validateServiceAccountEmail(sa);
+      } else if (updates.authMode === "sa-key") {
+        const keyPath = await ui.input(
+          "Enter path to Service Account JSON key",
+          current.saKeyPath ?? ""
+        );
+        if (keyPath) updates.saKeyPath = keyPath;
+      }
+    }
+  } else if (action.startsWith("Set Prompt Cache TTL")) {
+    const ttl = await ui.select("Select Anthropic Prompt Cache TTL", ["5m", "1h", "off"]);
+    if (ttl) updates.promptCacheTtl = validatePromptCacheTtl(ttl);
+  } else if (action.startsWith("Set Usage Attribution Tracking ID")) {
+    const tid = await ui.input(
+      "Enter Tracking ID (leave empty or type 'off' to clear)",
+      current.trackingId ?? ""
+    );
+    if (tid !== undefined) {
+      updates.trackingId =
+        !tid.trim() || tid.trim() === "off" ? undefined : validateTrackingId(tid);
+    }
+  }
+
+  return Object.keys(updates).length > 0 ? updates : undefined;
 }
 
 function registerPiProvider(
@@ -192,7 +293,12 @@ export async function createGeminiPlatformPiExtension(
 
   const ensureProviderSynced = async (config: BridgeConfig): Promise<void> => {
     if (options.autoStartServer === false) {
-      registerPiProvider(pi, `http://127.0.0.1:${config.port}`, "gpb_configure_via_serve", options.configDir);
+      registerPiProvider(
+        pi,
+        `http://127.0.0.1:${config.port}`,
+        "gpb_configure_via_serve",
+        options.configDir
+      );
       return;
     }
 
@@ -210,8 +316,7 @@ export async function createGeminiPlatformPiExtension(
     registerPiProvider(pi, activeServer.baseUrl, activeServer.bearerToken, options.configDir);
   };
 
-  const initialConfig = resolveActiveConfig();
-  await ensureProviderSynced(initialConfig);
+  await ensureProviderSynced(resolveActiveConfig());
 
   pi.on?.("session_shutdown", async () => {
     if (activeServer) {
@@ -220,123 +325,37 @@ export async function createGeminiPlatformPiExtension(
     }
   });
 
+  const applyAndPersistUpdates = async (
+    updates: Partial<BridgeConfig>,
+    reset: boolean,
+    ctx: PiCommandContext
+  ): Promise<void> => {
+    const savedPath = saveConfig(updates, { configDir: options.configDir, env: options.env });
+    sessionOverrides = reset ? { ...updates } : { ...sessionOverrides, ...updates };
+    const updated = resolveActiveConfig();
+    await ensureProviderSynced(updated);
+    ctx.ui.notify(
+      `Saved Gemini platform config to ${savedPath}\n${formatSetupSummary(updated)}`,
+      "info"
+    );
+  };
+
   const handleGcpSetup = async (args: string, ctx: PiCommandContext): Promise<void> => {
     try {
       const parsed = parseGcpSetupArgs(args);
-      const current = resolveActiveConfig();
-
       if (parsed.hasAnyFlag) {
-        const next: Partial<BridgeConfig> = parsed.reset
-          ? {
-              ...DEFAULT_CONFIG,
-              projectId: undefined,
-              impersonateServiceAccount: undefined,
-              saKeyPath: undefined,
-              trackingId: undefined,
-            }
-          : {};
-
-        if (parsed.projectId !== undefined) next.projectId = parsed.projectId;
-        if (parsed.location !== undefined) next.location = parsed.location;
-        if (parsed.authMode !== undefined) next.authMode = parsed.authMode;
-        if (parsed.impersonateServiceAccount !== undefined) {
-          next.impersonateServiceAccount = parsed.impersonateServiceAccount;
-        }
-        if (parsed.saKeyPath !== undefined) next.saKeyPath = parsed.saKeyPath;
-        if (parsed.promptCacheTtl !== undefined) next.promptCacheTtl = parsed.promptCacheTtl;
-        if (parsed.clearTrackingId) next.trackingId = undefined;
-        if (parsed.trackingId !== undefined) next.trackingId = parsed.trackingId;
-
-        const savedPath = saveConfig(next, { configDir: options.configDir, env: options.env });
-        sessionOverrides = parsed.reset ? { ...next } : { ...sessionOverrides, ...next };
-        const updated = resolveActiveConfig();
-        await ensureProviderSynced(updated);
-        ctx.ui.notify(
-          `Saved Gemini platform config to ${savedPath}\n${formatSetupSummary(updated)}`,
-          "info"
-        );
+        const updates = buildConfigUpdatesFromFlags(parsed);
+        await applyAndPersistUpdates(updates, Boolean(parsed.reset), ctx);
         return;
       }
 
-      // Interactive flow when invoked with no flags.
-      if (!ctx.ui.select || !ctx.ui.input) {
+      const current = resolveActiveConfig();
+      const interactiveUpdates = await promptInteractiveConfigUpdates(current, ctx.ui);
+      if (!interactiveUpdates) {
         ctx.ui.notify(formatSetupSummary(current), "info");
         return;
       }
-
-      const action = await ctx.ui.select(formatSetupSummary(current), [
-        "Keep current settings",
-        "Set GCP Project ID",
-        "Set Location (global / us / eu / regional)",
-        "Set Auth Mode (adc / impersonate / sa-key)",
-        "Set Prompt Cache TTL (5m / 1h / off)",
-        "Set Usage Attribution Tracking ID",
-      ]);
-
-      if (!action || action === "Keep current settings") {
-        ctx.ui.notify(formatSetupSummary(current), "info");
-        return;
-      }
-
-      const updates: Partial<BridgeConfig> = {};
-      if (action === "Set GCP Project ID") {
-        const val = await ctx.ui.input("Enter GCP Project ID", current.projectId ?? "your-gcp-project-id");
-        if (val) updates.projectId = validateProjectId(val);
-      } else if (action.startsWith("Set Location")) {
-        const choice = await ctx.ui.select("Select Gemini platform location", [
-          "global",
-          "us",
-          "eu",
-          "us-central1",
-          "europe-west4",
-          "asia-northeast3",
-          "Custom regional endpoint...",
-        ]);
-        if (choice === "Custom regional endpoint...") {
-          const custom = await ctx.ui.input("Enter regional location (e.g. us-east4)", current.location);
-          if (custom) updates.location = validateLocation(custom);
-        } else if (choice) {
-          updates.location = validateLocation(choice);
-        }
-      } else if (action.startsWith("Set Auth Mode")) {
-        const mode = await ctx.ui.select("Select fail-closed Auth Mode", [
-          "adc",
-          "impersonate",
-          "sa-key",
-        ]);
-        if (mode) {
-          updates.authMode = validateAuthMode(mode);
-          if (updates.authMode === "impersonate") {
-            const sa = await ctx.ui.input(
-              "Enter target Service Account email",
-              current.impersonateServiceAccount ?? "gemini-runner@your-gcp-project-id.iam.gserviceaccount.com"
-            );
-            if (sa) updates.impersonateServiceAccount = validateServiceAccountEmail(sa);
-          } else if (updates.authMode === "sa-key") {
-            const keyPath = await ctx.ui.input("Enter path to Service Account JSON key", current.saKeyPath ?? "");
-            if (keyPath) updates.saKeyPath = keyPath;
-          }
-        }
-      } else if (action.startsWith("Set Prompt Cache TTL")) {
-        const ttl = await ctx.ui.select("Select Anthropic Prompt Cache TTL", ["5m", "1h", "off"]);
-        if (ttl) updates.promptCacheTtl = validatePromptCacheTtl(ttl);
-      } else if (action.startsWith("Set Usage Attribution Tracking ID")) {
-        const tid = await ctx.ui.input(
-          "Enter Tracking ID (leave empty or type 'off' to clear)",
-          current.trackingId ?? ""
-        );
-        if (tid !== undefined) {
-          updates.trackingId = !tid.trim() || tid.trim() === "off" ? undefined : validateTrackingId(tid);
-        }
-      }
-
-      if (Object.keys(updates).length > 0) {
-        const savedPath = saveConfig(updates, { configDir: options.configDir, env: options.env });
-        sessionOverrides = { ...sessionOverrides, ...updates };
-        const updated = resolveActiveConfig();
-        await ensureProviderSynced(updated);
-        ctx.ui.notify(`Updated ${savedPath}\n${formatSetupSummary(updated)}`, "info");
-      }
+      await applyAndPersistUpdates(interactiveUpdates, false, ctx);
     } catch (err) {
       ctx.ui.notify(`Gemini platform setup error: ${formatSafeError(err)}`, "error");
     }
