@@ -1,102 +1,121 @@
-# vertex-bridge — Universal, Security-Hardened Vertex AI Router for Coding Agent Harnesses
+# gemini-platform-bridge — Universal, Security-Hardened Google Cloud Gemini Platform Router for Coding Agent Harnesses
 
-> **Open-source (MIT) clean-room bridge & native plugin suite** enabling developers and teams to connect any modern AI coding harness (**Pi**, **Hermes**, **OpenCode**, **OMO**, **Claude Code**, **Codex**, **Cline**, **Roo**, **Aider**, and any OpenAI / Anthropic / Gemini SDK client) directly to **Google Cloud Vertex AI** using official **Application Default Credentials (ADC)** and **Service Account Impersonation**.
-
----
-
-## 1. Why `vertex-bridge` Exists
-Developers using Google Cloud credits or enterprise GCP billing frequently hit **Google AI Studio (Gemini Developer API)** tier spend caps or lack native Vertex AI ADC support in their preferred coding harness.
-
-`vertex-bridge` solves this cleanly, securely, and in full compliance with Google Cloud Terms of Service by providing:
-1. **Native Harness Plugins** (first-class `pi` extension entry point + zero-friction setup generators for `hermes`, `opencode`, `omo`, Claude Code, Cline, Codex, and Roo).
-2. **Hardened Local Loopback Router (`vertex-bridge serve`)** translating **3 wire protocols** onto official Vertex AI (`aiplatform.googleapis.com`):
-   - **OpenAI-Compatible**: `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`
-   - **Anthropic Messages-Compatible**: `POST /v1/messages`
-   - **Gemini Developer API-Compatible**: `POST /v1beta/models/:model:generateContent`, `:streamGenerateContent`
-3. **Production Reliability Built In**:
-   - Default **`locations/global`** routing (with opt-in regional pinning for data residency)
-   - **Truncated Exponential Backoff + Full Jitter** on transient HTTP `429 RESOURCE_EXHAUSTED` (per official Google Cloud Pay-as-you-go 429 guidance)
-   - **Multi-Model Quota Pool Sharding** & streaming SSE normalization with tool-calling + thinking/reasoning preservation
+> **Open-source (MIT) clean-room router & native plugin suite** connecting modern AI coding harnesses (**Pi**, **Hermes**, **OpenCode**, **OMO**, **Claude Code**, **Codex**, **Cline**, **Roo**, **Aider**, and any OpenAI / Anthropic / Gemini SDK client) to Google Cloud's **[Gemini platform](https://docs.cloud.google.com/gemini/platform/name-changes)** *(previously **Gemini Enterprise Agent Platform** and **Vertex AI**)* using official, fail-closed Google Cloud authentication.
 
 ---
 
-## 2. Non-Negotiable Security Architecture (Day-1 Invariants)
+## 1. Official Google Cloud Naming Alignment
+Per Google Cloud's [Name changes from previous versions](https://docs.cloud.google.com/gemini/platform/name-changes), this project uses current official **Gemini platform** terminology while keeping backward-compatible search/config references:
 
-1. **SSRF & Host-Hijacking Prevention**:
-   - Strict regex validation on every `projectId` (`/^[a-z][a-z0-9.:-]{4,61}[a-z0-9]$/i`) and `location` (`/^(global|us|eu|asia|[a-z]+-[a-z]+\d+)$/`) before URL construction.
+| Previous Vertex AI Name | Intermediate Name | Current Official Name |
+| :--- | :--- | :--- |
+| Vertex AI Platform | Gemini Enterprise Agent Platform | **Gemini platform** |
+| Vertex AI API | Gemini Enterprise Agent Platform API | **Gemini platform API** (`aiplatform.googleapis.com`) |
+| Vertex AI Model Garden | Gemini Enterprise Agent Platform Model Garden | **Model garden** |
+| Vertex AI MaaS | Model as a Service on Gemini Enterprise Agent Platform | **Model as a Service on the Gemini platform** |
+| Vertex AI Studio | Agent Studio on Gemini Enterprise Agent Platform | **Studio** |
+| Vertex AI Agent Engine | Agent Runtime on Gemini Enterprise Agent Platform | **Agent runtime** |
+| Vertex AI Inference | Gemini Enterprise Agent Platform Inference | **Inference in Gemini** |
+
+---
+
+## 2. Why `gemini-platform-bridge` Exists
+Developers and teams using Google Cloud credits or enterprise GCP billing frequently hit **Google AI Studio (Gemini Developer API)** tier spend caps or lack native **Gemini platform API** (`aiplatform.googleapis.com`) authentication in their preferred coding harness.
+
+`gemini-platform-bridge` (`gpb`) solves this cleanly, securely, and in full compliance with Google Cloud Terms of Service via two composable layers:
+1. **Native Harness Plugins & Guided Setup**:
+   - First-class **`pi` extension** (`pi install npm:gemini-platform-bridge`) with interactive **`/gcp-setup`** command (showing active Project, Location, Auth Method, Prompt Cache TTL, and Usage Attribution Tracking ID, plus flag overrides like `/gcp-setup --auth impersonate --location eu`).
+   - One-command CLI setup generators: **`gemini-platform-bridge setup <pi|hermes|opencode|omo|claude-code|cline|codex|roo>`**, **`doctor`**, **`init-sa`**, and **`models`**.
+2. **Hardened Local Loopback Router (`gemini-platform-bridge serve`)**:
+   - Translates **3 wire protocols** + **Gemini Image Generation** onto the official **Gemini platform API** (`aiplatform.googleapis.com`):
+     - **OpenAI-Compatible**: `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/images/generations`, `GET /v1/models`
+     - **Anthropic Messages-Compatible**: `POST /v1/messages` (with Claude prompt cache TTL controls: `5m`, `1h`, or `off`)
+     - **Gemini Developer API-Compatible**: `POST /v1beta/models/:model:generateContent`, `:streamGenerateContent`
+3. **Production Reliability & Data Residency Built In**:
+   - **Multi-Region & Global Endpoints**: Supports `global`, `us`, `eu` multi-regions, and regional endpoints (`us-central1`, `europe-west4`, `asia-northeast3`, etc.) for GDPR / regional data residency.
+   - **Truncated Exponential Backoff + Full Jitter** on transient HTTP `429 RESOURCE_EXHAUSTED` / `503` (per official Google Cloud Pay-as-you-go 429 guidance).
+   - **Usage Attribution Tracking ID**: Optional user-defined tracking ID header (`x-goog-api-client` / attribution tag) for team billing & quota visibility.
+   - **Gemini Image Generation**: Dedicated image generation adapter alongside Chat / Reasoning / Tool-Calling models.
+
+---
+
+## 3. Non-Negotiable Security Architecture (Day-1 Invariants)
+
+1. **Fail-Closed 3-Mode Explicit Authentication (NO Silent Fallback)**:
+   - Supports exactly three explicit modes:
+     1. **`adc`** — Application Default Credentials (`gcloud auth application-default login` or GCE/GKE/Cloud Run Workload Identity).
+     2. **`impersonate`** *(Recommended for least privilege)* — Service Account Impersonation (`roles/aiplatform.user` scoped to a dedicated runtime SA; zero static private keys on disk).
+     3. **`sa-key`** — Explicit Service Account JSON key file path.
+   - **Fail-Closed Guarantee**: If the explicitly chosen authentication mode fails or its credential source is missing, requests **stop immediately** with a clear remediation message — never silently falling back to another account or ambient credential!
+2. **SSRF & Host-Hijacking Prevention**:
+   - Strict validation on every `projectId` (`/^[a-z][a-z0-9.:-]{4,61}[a-z0-9]$/i`), `location` (`/^(global|us|eu|asia|[a-z]+-[a-z]+\d+)$/`), and `modelId` before URL construction.
    - Strict parsed `URL.hostname` allowlist (`aiplatform.googleapis.com` or `*-aiplatform.googleapis.com` only).
-2. **Zero Credential Leakage**:
+3. **Zero Credential Leakage**:
    - **Never mutate `process.env.GOOGLE_APPLICATION_CREDENTIALS`** (child shells spawned by coding agents must never inherit credential paths).
-   - **Loopback-only binding (`127.0.0.1`)** by default for the HTTP router, protected by a per-session CSPRNG ephemeral bearer token (`Authorization: Bearer vb_...`) with constant-time comparison (`crypto.timingSafeEqual`).
+   - **Loopback-only binding (`127.0.0.1`)** by default for the HTTP router, protected by a per-session CSPRNG ephemeral bearer token (`Authorization: Bearer gpb_...`) checked with `crypto.timingSafeEqual`.
    - Strict credential JSON `type` allowlist (`service_account`, `authorized_user`, `external_account`, `impersonated_service_account`).
-   - Cached `GoogleAuth` token pool keyed by SHA-256 credential fingerprint (prevents OAuth refresh token thrashing).
-   - Cross-platform ADC discovery: `CLOUDSDK_CONFIG`, Windows `%APPDATA%\gcloud\application_default_credentials.json`, POSIX `~/.config/gcloud/application_default_credentials.json`, and GCE/GKE/Cloud Run Workload Identity.
-   - First-class documentation & CLI helper (`vertex-bridge init-sa`) for **Least-Privilege Service Account Impersonation** (`roles/aiplatform.user` only — no static SA JSON keys).
-3. **Output & Error DLP Redaction**:
+   - Cached `GoogleAuth` token pool keyed by SHA-256 credential fingerprint (prevents OAuth refresh-token thrashing).
+   - Cross-platform ADC discovery: `CLOUDSDK_CONFIG`, Windows `%APPDATA%\gcloud\application_default_credentials.json`, POSIX `~/.config/gcloud/application_default_credentials.json`, and Workload Identity.
+4. **Output & Error DLP Redaction**:
    - All logs, error responses, and SSE error frames scrub `ya29.*`, `1//*`, `AIza*`, `AQ.*`, `"refresh_token"`, `"client_secret"`, and PEM `PRIVATE KEY` blocks.
-4. **Supply-Chain Hygiene & Zero Telemetry**:
-   - Zero telemetry, zero analytics, zero phone-home network calls.
-   - Minimal, modern dependency tree (`google-auth-library@^10`, `@google/genai`, zero deprecated `uuid@9` / `node-fetch@2` advisories, `npm audit` = 0 vulnerabilities).
-   - Provenance-ready npm publishing (`npm publish --provenance --access public`) with `files` allowlist in `package.json`.
+5. **Supply-Chain Hygiene & Zero Telemetry**:
+   - Zero telemetry, zero analytics, zero phone-home requests.
+   - Minimal modern dependency tree (`google-auth-library@^10`, `@google/genai`, `npm audit` = **0 vulnerabilities**).
+   - Provenance-ready npm publishing (`npm publish --provenance --access public`) with strict `files` allowlist.
 
 ---
 
-## 3. Confidentiality & Public-Catalog Firewall (CRITICAL)
+## 4. Confidentiality & Public-Catalog Firewall (CRITICAL)
 
-Because developers and contributors may have access to private, Trusted Tester, preview, or NDA-covered models on their personal GCP projects:
 1. **Public-Only Built-In Catalog (`src/catalog/public-models.ts`)**:
-   - Ships **exclusively publicly documented, GA / publicly announced Vertex AI Model Garden IDs** (e.g., `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, and publicly documented Vertex AI Model Garden partner models).
-   - **ZERO unreleased, private, internal codename, or NDA model identifiers** may ever appear anywhere in source code, tests, docs, git history, or npm tarballs.
-2. **User-Local Custom Model Registry (`~/.vertex-bridge/models.json`)**:
-   - Users can declare any additional Vertex AI publisher model IDs, custom endpoints, pricing, or thinking-level mappings locally on their own machine (`~/.vertex-bridge/models.json`) or via explicit pass-through config — keeping all private/org-specific models strictly off GitHub and npm.
+   - Ships **exclusively publicly documented, GA Gemini platform & Model garden identifiers** (e.g., `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, public GA Imagen / Gemini image models, and publicly documented GA Model garden partner models).
+   - **ZERO unreleased, private, internal codename, or NDA model identifiers** may ever appear in source code, tests, docs, git history, or npm tarballs.
+2. **User-Local Custom Model Registry (`~/.gemini-platform-bridge/models.json`)**:
+   - Users with Trusted Tester, preview, or organization-specific Model garden access configure custom model IDs strictly in their own local `~/.gemini-platform-bridge/models.json` file (never committed or published).
 3. **Automated Confidentiality Gate (`npm run check:confidentiality`)**:
-   - Runs locally and in GitHub Actions CI before any push, PR merge, or npm publish.
-   - Fails hard if any file contains:
-     - GCP API keys, OAuth tokens, private keys, or personal/hardcoded GCP project IDs
-     - Non-public / internal / unreleased model codenames
-     - AI commit trailers (`Co-authored-by:`, etc.)
+   - Runs locally and in GitHub Actions CI before any commit, PR merge, or npm publish; fails hard on any API key, OAuth token, private key, personal/hardcoded GCP project ID, non-public model codename, or AI commit trailer.
 
 ---
 
-## 4. Google Cloud Terms of Service & Regulatory Compliance
+## 5. Google Cloud Terms of Service & Regulatory Compliance
 
-- **Official Auth Only**: Exclusively uses official Google Cloud IAM, ADC, Workload Identity, and Vertex AI REST/SDK APIs (`aiplatform.googleapis.com`). Never scrapes web UIs, never extracts browser cookies, and never impersonates first-party Google CLI OAuth client IDs.
-- **Bring Your Own GCP Project & Billing**: Every user authenticates against their own GCP project and Cloud Billing account under their own Google Cloud ToS.
-- **Data Residency & Enterprise Governance**: Supports explicit regional endpoints (`us-central1`, `europe-west4`, `asia-northeast3`, etc.) alongside `global`, and supports optional **Google Cloud Model Armor** template headers/integration for enterprise prompt-injection & DLP inspection.
-- **Clean-Room Open Source**: 100% original TypeScript implementation under the MIT License; no code copied from third-party extensions.
+- **Official Auth & APIs Only**: Uses exclusively official Google Cloud IAM, ADC, Service Account Impersonation, Workload Identity, and the official **Gemini platform API** (`aiplatform.googleapis.com`). Never scrapes web UIs, extracts browser cookies, or impersonates first-party Google CLI OAuth client IDs.
+- **Bring Your Own GCP Project & Billing**: Every user authenticates against their own GCP project and Cloud Billing account under Google Cloud Terms of Service and applicable Model garden publisher terms.
+- **Data Residency & Enterprise Governance**: First-class `eu` / `us` multi-region and regional endpoint support, plus compatibility with **Google Cloud Model Armor** and VPC Service Controls.
+- **Clean-Room Open Source**: 100% original TypeScript implementation under the MIT License.
 
 ---
 
-## 5. Planned Package Layout (`vertex-bridge`)
+## 6. Planned Package Layout (`gemini-platform-bridge`)
 
 ```text
-vertex-bridge/
+gemini-platform-bridge/
 ├── src/
 │   ├── core/
-│   │   ├── auth.ts               # Validated ADC / Impersonated SA resolver + cached GoogleAuth pool
-│   │   ├── config.ts             # ~/.vertex-bridge/config.json & user-local models.json loader
+│   │   ├── validation.ts         # Strict GCP project/location/model/tracking-id/URL allowlist guards
+│   │   ├── config.ts             # ~/.gemini-platform-bridge/{config,models}.json loader & writer
+│   │   ├── auth.ts               # Fail-closed 3-mode auth (adc|impersonate|sa-key) + SHA-256 GoogleAuth cache
 │   │   ├── retry.ts              # Truncated exponential backoff + full jitter on 429/503
-│   │   ├── dlp.ts                # Secret/token redaction for errors & logs
-│   │   └── validation.ts         # Strict GCP project/location/model/URL allowlist guards
+│   │   └── dlp.ts                # Secret/token redaction for logs, errors, and SSE frames
 │   ├── catalog/
-│   │   └── public-models.ts      # Strictly public GA Vertex AI models + user-local override merge
+│   │   └── public-models.ts      # Strictly public GA Gemini platform models + user-local override merge
 │   ├── protocols/
-│   │   ├── vertex-client.ts      # Official Vertex AI Gemini + Model Garden streaming client
-│   │   ├── openai-adapter.ts     # /v1/chat/completions & /v1/responses <-> Vertex AI
-│   │   ├── anthropic-adapter.ts  # /v1/messages <-> Vertex AI
-│   │   └── gemini-adapter.ts     # /v1beta/models/:model:generateContent <-> Vertex AI
+│   │   ├── platform-client.ts    # Official Gemini platform streaming + image generation client
+│   │   ├── openai-adapter.ts     # /v1/chat/completions, /v1/responses, /v1/images/generations
+│   │   ├── anthropic-adapter.ts  # /v1/messages (with 5m/1h/off prompt caching)
+│   │   └── gemini-adapter.ts     # /v1beta/models/:model:generateContent & :streamGenerateContent
 │   ├── server/
-│   │   └── router.ts             # Hardened 127.0.0.1 HTTP/SSE server + ephemeral bearer auth
+│   │   └── router.ts             # Hardened 127.0.0.1 loopback HTTP/SSE server + timing-safe bearer auth
 │   ├── harnesses/
-│   │   ├── pi-extension.ts       # Native Pi extension entry point (`pi install npm:vertex-bridge`)
-│   │   └── config-generators.ts  # `vertex-bridge setup <hermes|opencode|omo|claude-code|cline|codex>`
-│   └── cli.ts                    # `vertex-bridge serve|doctor|setup|init-sa|models`
+│   │   ├── pi-extension.ts       # Native Pi extension + interactive `/gcp-setup` command
+│   │   └── config-generators.ts  # Setup generators for hermes, opencode, omo, claude-code, cline, codex, roo
+│   └── cli.ts                    # `gemini-platform-bridge` (`gpb`) serve|setup|doctor|init-sa|models
 ├── scripts/
 │   └── check-confidentiality.mjs # Automated confidentiality, secret, & public-catalog CI gate
 ├── tests/
-│   ├── security.test.ts          # SSRF, auth precedence, DLP redaction, bearer timing-safe tests
+│   ├── security.test.ts          # SSRF, fail-closed auth modes, DLP redaction, timing-safe bearer tests
 │   ├── retry.test.ts             # 429 truncated exponential backoff tests
-│   ├── protocols.test.ts         # OpenAI / Anthropic / Gemini wire translation tests
+│   ├── protocols.test.ts         # OpenAI / Anthropic / Gemini / Image wire translation tests
 │   └── confidentiality.test.ts   # Enforces zero leaked keys, project IDs, or private model names
 ├── .github/workflows/ci.yml      # Typecheck + tests + npm audit + confidentiality gate
 ├── SPEC.md
@@ -105,10 +124,3 @@ vertex-bridge/
 ├── AGENTS.md
 └── LICENSE (MIT)
 ```
-
----
-
-## 6. Milestone Roadmap
-- **Phase 1 (MVP v0.1.0)**: Core hardened Vertex AI auth/validation/DLP/retry engine + strictly public model catalog + user-local `models.json` registry + OpenAI/Gemini/Anthropic protocol translators + hardened `127.0.0.1` loopback router + `pi` native extension entry point + `setup` generators for `hermes`, `opencode`, `omo`, `pi` + full unit/security/confidentiality test suite.
-- **Phase 2 (Local Real-Surface Verification)**: End-to-end live verification against real Vertex AI ADC (using local env/config outside git) across all 3 wire protocols + `pi` extension + `npm pack --dry-run` tarball audit.
-- **Phase 3 (Human Sign-Off → Public Release)**: User reviews confidentiality report, README, and `npm pack` contents → publish to GitHub (`produsoup/vertex-bridge`) and npm (`vertex-bridge`) with provenance.

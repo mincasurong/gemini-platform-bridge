@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.test-dist/
 coverage/
 *.tgz
 .env
@@ -11,4 +12,4 @@ application_default_credentials.json
 service-account*.json
 .DS_Store
 Thumbs.db
-.vertex-bridge/
+.gemini-platform-bridge/
