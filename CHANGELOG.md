@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.1.1] - 2026-12-26
 
 ### Added
+- **Live Model Garden Auto-Discovery**: Added official `v1beta1/publishers/{publisher}/models` runtime discovery (`src/catalog/discovery.ts`) wired into Pi's native `refreshModels` hook, `/gcp-setup --discover`, `gpb models --discover`, and `gpb serve --discover-models` (strictly keeping the public repo free of private/unreleased model identifiers).
 - **Request Correlation (`X-Request-Id`)**: Every loopback response and error payload includes a validated client or generated `X-Request-Id` for multi-agent tracing.
 - **DLP-Safe Structured JSON Logging (`--log-level` / `GPB_LOG_LEVEL`)**: Optional `silent | error | info | debug` stderr JSON logs capturing latency, status, route, and retry attempts without ever logging prompts, completions, or credentials.
 - **Hardened HTTP Server Timeouts**: Explicit `headersTimeout`, `keepAliveTimeout`, and `requestTimeout` bounds on the loopback router.

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { getDiscoveredMergedCatalog } from "./catalog/discovery.js";
 import { getMergedCatalog } from "./catalog/public-models.js";
 import { discoverExistingAdcFile, resolveAuthClient } from "./core/auth.js";
 import { type BridgeConfig, getConfigFilePath, loadConfig } from "./core/config.js";
@@ -36,6 +37,8 @@ interface CliFlags {
   host?: string;
   saName?: string;
   logLevel?: LogLevel;
+  discover?: boolean;
+  publishers?: string[];
   json?: boolean;
   help?: boolean;
   version?: boolean;
@@ -106,6 +109,16 @@ export function parseCliArgs(argv: string[]): { command: string; positionals: st
       case "--log-level":
         flags.logLevel = parseLogLevel(takeValue());
         break;
+      case "--discover":
+      case "--discover-models":
+        flags.discover = true;
+        break;
+      case "--publishers":
+        flags.publishers = takeValue()
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        break;
       default:
         if (arg.startsWith("-")) {
           throw new Error(`Unknown option: ${arg}`);
@@ -159,6 +172,9 @@ Global Options:
   --cache-ttl <ttl>       Anthropic prompt cache TTL: 5m | 1h | off
   --tracking-id <id>      Optional Usage Attribution Tracking ID
   --port <num>            Loopback port for serve (default: 8787)
+  --discover              Query live Model garden publisher models from your GCP project
+  --discover-models       Pre-populate /v1/models with live discovered Model garden models on serve
+  --publishers <list>     Comma-separated publishers for discovery (default: google,anthropic)
   --log-level <lvl>       Structured stderr logs: silent | error | info | debug (default: error)
   --json                  Output structured JSON where supported
   -v, --version           Show version
@@ -220,10 +236,18 @@ async function runServe(flags: CliFlags): Promise<void> {
   });
 
   const logger = createLogger({ level: flags.logLevel });
+  const catalog = flags.discover
+    ? await getDiscoveredMergedCatalog({
+        config,
+        publishers: flags.publishers,
+      })
+    : getMergedCatalog();
+
   const running = await startBridgeServer({
     config,
     host,
     port: config.port,
+    catalog,
     logger,
     platformClientOptions: {
       retryOptions: {
@@ -373,16 +397,26 @@ function runSetup(positionals: string[], flags: CliFlags): void {
   }
 }
 
-function runModels(flags: CliFlags): void {
-  const catalog = getMergedCatalog();
+async function runModels(flags: CliFlags): Promise<void> {
+  const config = buildConfigFromFlags(flags);
+  const catalog = flags.discover
+    ? await getDiscoveredMergedCatalog({
+        config,
+        publishers: flags.publishers,
+      })
+    : getMergedCatalog();
   if (flags.json) {
-    console.log(JSON.stringify({ models: catalog }, null, 2));
+    console.log(JSON.stringify({ discovered: Boolean(flags.discover), models: catalog }, null, 2));
     return;
   }
-  console.log("Gemini platform merged model catalog (public GA + ~/.gemini-platform-bridge/models.json):\n");
+  console.log(
+    flags.discover
+      ? "Gemini platform live-discovered + merged model catalog:\n"
+      : "Gemini platform merged model catalog (public GA + ~/.gemini-platform-bridge/models.json):\n"
+  );
   for (const m of catalog) {
     console.log(
-      `  ${m.id.padEnd(36)} ${m.publisher.padEnd(10)} ${m.protocol.padEnd(12)} [${m.source}]`
+      `  ${m.id.padEnd(40)} ${m.publisher.padEnd(10)} ${m.protocol.padEnd(12)} [${m.source}]`
     );
   }
 }
@@ -416,7 +450,7 @@ export async function runCli(argv: string[]): Promise<void> {
       break;
     }
     case "models":
-      runModels(flags);
+      await runModels(flags);
       break;
     default:
       throw new Error(`Unknown command "${command}". Run \`gpb --help\` for usage.`);

@@ -1,4 +1,8 @@
-import { getMergedCatalog } from "../catalog/public-models.js";
+import {
+  discoverPlatformModels,
+  type DiscoverModelsOptions,
+} from "../catalog/discovery.js";
+import { type CatalogModel, getMergedCatalog } from "../catalog/public-models.js";
 import {
   type BridgeConfig,
   DEFAULT_CONFIG,
@@ -51,6 +55,7 @@ export interface ParsedSetupFlags {
   promptCacheTtl?: BridgeConfig["promptCacheTtl"];
   trackingId?: string;
   clearTrackingId?: boolean;
+  discover?: boolean;
   reset?: boolean;
   hasAnyFlag: boolean;
 }
@@ -115,13 +120,17 @@ export function parseGcpSetupArgs(args: string): ParsedSetupFlags {
         out.hasAnyFlag = true;
         break;
       }
+      case "--discover":
+        out.discover = true;
+        out.hasAnyFlag = true;
+        break;
       case "--reset":
         out.reset = true;
         out.hasAnyFlag = true;
         break;
       default:
         throw new Error(
-          `Unknown flag "${token}". Supported: --project, --location, --auth, --impersonate-sa, --sa-key, --cache-ttl, --tracking-id, --reset.`
+          `Unknown flag "${token}". Supported: --project, --location, --auth, --impersonate-sa, --sa-key, --cache-ttl, --tracking-id, --discover, --reset.`
         );
     }
   }
@@ -248,14 +257,8 @@ async function promptInteractiveConfigUpdates(
   return Object.keys(updates).length > 0 ? updates : undefined;
 }
 
-function registerPiProvider(
-  pi: PiExtensionAPI,
-  baseUrl: string,
-  bearerToken: string,
-  configDir?: string
-): void {
-  const catalog = getMergedCatalog({ configDir });
-  const chatModels = catalog
+function toPiChatModels(catalog: readonly CatalogModel[]): Array<Record<string, unknown>> {
+  return catalog
     .filter((m) => m.outputModalities.includes("text"))
     .map((m) => ({
       type: "chat",
@@ -267,22 +270,38 @@ function registerPiProvider(
       contextWindow: m.contextWindow,
       maxTokens: m.maxOutputTokens || 8192,
     }));
+}
 
+function registerPiProvider(
+  pi: PiExtensionAPI,
+  baseUrl: string,
+  bearerToken: string,
+  catalog: readonly CatalogModel[],
+  refreshModels: (context?: { signal?: AbortSignal }) => Promise<Array<Record<string, unknown>>>
+): void {
   pi.registerProvider("gemini-platform", {
     name: "Google Cloud Gemini platform (gpb)",
     baseUrl: `${baseUrl}/v1`,
     apiKey: bearerToken,
     api: "openai-completions",
-    models: chatModels,
+    models: toPiChatModels(catalog),
+    refreshModels,
   });
 }
 
 export async function createGeminiPlatformPiExtension(
   pi: PiExtensionAPI,
-  options: { configDir?: string; env?: NodeJS.ProcessEnv; autoStartServer?: boolean } = {}
+  options: {
+    configDir?: string;
+    env?: NodeJS.ProcessEnv;
+    autoStartServer?: boolean;
+    discoverModels?: (opts: DiscoverModelsOptions) => Promise<CatalogModel[]>;
+  } = {}
 ): Promise<void> {
   let activeServer: RunningBridgeServer | undefined;
   let sessionOverrides: Partial<BridgeConfig> = {};
+  let discoveredModels: CatalogModel[] = [];
+  const runDiscovery = options.discoverModels ?? discoverPlatformModels;
 
   const resolveActiveConfig = (): BridgeConfig =>
     loadConfig({
@@ -291,13 +310,37 @@ export async function createGeminiPlatformPiExtension(
       overrides: sessionOverrides,
     });
 
+  const buildCurrentCatalog = (): CatalogModel[] =>
+    getMergedCatalog({
+      configDir: options.configDir,
+      env: options.env,
+      discoveredModels,
+    });
+
+  const refreshModelsFromPlatform = async (context?: {
+    signal?: AbortSignal;
+  }): Promise<Array<Record<string, unknown>>> => {
+    const config = resolveActiveConfig();
+    if (config.projectId) {
+      discoveredModels = await runDiscovery({
+        config,
+        signal: context?.signal,
+      });
+    }
+    const merged = buildCurrentCatalog();
+    activeServer?.setCatalog(merged);
+    return toPiChatModels(merged);
+  };
+
   const ensureProviderSynced = async (config: BridgeConfig): Promise<void> => {
+    const catalog = buildCurrentCatalog();
     if (options.autoStartServer === false) {
       registerPiProvider(
         pi,
         `http://127.0.0.1:${config.port}`,
         "gpb_configure_via_serve",
-        options.configDir
+        catalog,
+        refreshModelsFromPlatform
       );
       return;
     }
@@ -312,8 +355,15 @@ export async function createGeminiPlatformPiExtension(
       host: "127.0.0.1",
       port: 0,
       configDir: options.configDir,
+      catalog,
     });
-    registerPiProvider(pi, activeServer.baseUrl, activeServer.bearerToken, options.configDir);
+    registerPiProvider(
+      pi,
+      activeServer.baseUrl,
+      activeServer.bearerToken,
+      catalog,
+      refreshModelsFromPlatform
+    );
   };
 
   await ensureProviderSynced(resolveActiveConfig());
@@ -345,7 +395,18 @@ export async function createGeminiPlatformPiExtension(
       const parsed = parseGcpSetupArgs(args);
       if (parsed.hasAnyFlag) {
         const updates = buildConfigUpdatesFromFlags(parsed);
-        await applyAndPersistUpdates(updates, Boolean(parsed.reset), ctx);
+        const hasConfigChanges = parsed.reset || Object.keys(updates).length > 0;
+        if (hasConfigChanges) {
+          await applyAndPersistUpdates(updates, Boolean(parsed.reset), ctx);
+        }
+        if (parsed.discover) {
+          const refreshed = await refreshModelsFromPlatform();
+          await ensureProviderSynced(resolveActiveConfig());
+          ctx.ui.notify(
+            `Discovered ${discoveredModels.length} live Model garden model(s); ${refreshed.length} chat model(s) now registered under gemini-platform.`,
+            "info"
+          );
+        }
         return;
       }
 

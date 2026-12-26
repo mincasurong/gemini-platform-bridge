@@ -441,17 +441,21 @@ export interface RunningBridgeServer {
   baseUrl: string;
   bearerToken: string;
   server: http.Server;
+  getCatalog(): readonly CatalogModel[];
+  setCatalog(catalog: readonly CatalogModel[]): void;
   close(): Promise<void>;
 }
 
 export function createBridgeRequestHandler(options: {
   config: BridgeConfig;
   bearerToken: string;
-  catalog: readonly CatalogModel[];
+  catalog?: readonly CatalogModel[];
+  getCatalog?: () => readonly CatalogModel[];
   client: PlatformClient;
   logger?: StructuredLogger;
 }): http.RequestListener {
-  const { config, bearerToken, catalog, client } = options;
+  const { config, bearerToken, client } = options;
+  const resolveCatalog = options.getCatalog ?? (() => options.catalog ?? []);
   const logger = options.logger ?? createLogger({ level: "silent" });
 
   return async (req, res) => {
@@ -498,6 +502,7 @@ export function createBridgeRequestHandler(options: {
         return;
       }
 
+      const catalog = resolveCatalog();
       const routeCtx: RouteContext = {
         config,
         catalog,
@@ -568,7 +573,8 @@ export async function startBridgeServer(
   const host = assertLoopbackHost(options.host ?? "127.0.0.1");
   const requestedPort = options.port ?? options.config.port ?? 8787;
   const bearerToken = options.bearerToken ?? generateEphemeralToken();
-  const catalog = options.catalog ?? getMergedCatalog({ configDir: options.configDir });
+  let currentCatalog: readonly CatalogModel[] =
+    options.catalog ?? getMergedCatalog({ configDir: options.configDir });
   const logger = options.logger ?? createLogger({ level: "silent" });
   const client =
     options.platformClient ??
@@ -578,7 +584,13 @@ export async function startBridgeServer(
     });
 
   const server = http.createServer(
-    createBridgeRequestHandler({ config: options.config, bearerToken, catalog, client, logger })
+    createBridgeRequestHandler({
+      config: options.config,
+      bearerToken,
+      getCatalog: () => currentCatalog,
+      client,
+      logger,
+    })
   );
   server.headersTimeout = 30_000;
   server.keepAliveTimeout = 65_000;
@@ -607,6 +619,12 @@ export async function startBridgeServer(
     baseUrl: `http://${host}:${actualPort}`,
     bearerToken,
     server,
+    getCatalog(): readonly CatalogModel[] {
+      return currentCatalog;
+    },
+    setCatalog(next: readonly CatalogModel[]): void {
+      currentCatalog = next;
+    },
     close(): Promise<void> {
       return new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

@@ -23,6 +23,7 @@ export const ALLOWED_PUBLIC_MODEL_IDS = new Set([
   "gemini-2.5-flash-image",
   "imagen-3.0-generate-002",
   "imagen-3.0-fast-generate-001",
+  "claude-sonnet-4",
   "claude-sonnet-4@20250514",
   "claude-3-7-sonnet@20250219",
   "claude-3-5-haiku@20241022",

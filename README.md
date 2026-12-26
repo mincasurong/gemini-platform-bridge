@@ -135,9 +135,21 @@ All API routes require the per-session ephemeral token (`gpb_...`) via `Authoriz
 | `claude-3-5-haiku@20241022` | `anthropic` | Anthropic `:rawPredict` | No | 200,000 |
 | `meta/llama-3.3-70b-instruct-maas` | `meta` | OpenAI MaaS | No | 128,000 |
 
-### Adding Custom, Preview, or Fine-Tuned Models Locally
+### Live Model Garden Auto-Discovery & Custom Local Models
 
-Teams with preview, fine-tuned, or organization-specific **Model garden** endpoints register them locally in `~/.gemini-platform-bridge/models.json` (never committed or transmitted). Valid unlisted model IDs are also forwarded via dynamic pass-through.
+Every user's GCP project can discover all Model garden models enabled on their project dynamically at runtime (via the official `v1beta1/publishers/{publisher}/models` API) without hardcoding private or preview identifiers in this repository:
+
+```bash
+# Discover live Model garden models accessible to your GCP project
+gpb models --discover --project your-gcp-project-id --location global
+
+# Pre-populate GET /v1/models on the loopback router with live discovered models
+gpb serve --project your-gcp-project-id --discover-models
+```
+
+In **Pi**, the native extension implements Pi's `refreshModels` hook and also supports on-demand discovery via `/gcp-setup --discover`.
+
+You can also pin or override custom, preview, or fine-tuned models locally in `~/.gemini-platform-bridge/models.json` (precedence: **user-local > public GA > live discovered**):
 
 ```json
 {
@@ -233,6 +245,7 @@ Or pass flags directly to skip the interactive menu:
 
 ```text
 /gcp-setup --project your-gcp-project-id --location eu --auth impersonate --impersonate-sa gemini-runner@your-gcp-project-id.iam.gserviceaccount.com --cache-ttl 1h --tracking-id eng-team-alpha
+/gcp-setup --discover
 /gcp-setup --location global --cache-ttl off --tracking-id off
 /gcp-setup --reset
 ```
@@ -297,11 +310,11 @@ Configuration precedence is strictly: **CLI / `/gcp-setup` flags > Environment v
 ## CLI Reference
 
 ```bash
-gpb serve [options]             # Start hardened 127.0.0.1 loopback router
-gpb setup <harness> [options]   # Print setup config for pi, claude-code, codex, opencode, omo, hermes, cline, roo
-gpb doctor [options]            # Verify GCP project, endpoint host, and fail-closed OAuth token acquisition
-gpb init-sa --project <id>      # Print least-privilege Service Account Impersonation gcloud commands
-gpb models [--json]             # List merged public GA + ~/.gemini-platform-bridge/models.json catalog
+gpb serve [--discover-models] [options]   # Start hardened 127.0.0.1 loopback router
+gpb setup <harness> [options]             # Print setup config for pi, claude-code, codex, opencode, omo, hermes, cline, roo
+gpb doctor [options]                      # Verify GCP project, endpoint host, and fail-closed OAuth token acquisition
+gpb init-sa --project <id>                # Print least-privilege Service Account Impersonation gcloud commands
+gpb models [--discover] [--json]          # List merged public GA + live discovered + user-local catalog
 ```
 
 ---

@@ -15,7 +15,7 @@ export interface CatalogModel {
   reasoning: boolean;
   contextWindow: number;
   maxOutputTokens: number;
-  source: "public-ga" | "user-local" | "dynamic-passthrough";
+  source: "public-ga" | "user-local" | "discovered" | "dynamic-passthrough";
   description: string;
 }
 
@@ -191,18 +191,40 @@ function userModelToCatalogModel(def: UserModelDefinition): CatalogModel {
   };
 }
 
-export function getMergedCatalog(
-  options: { configDir?: string; env?: NodeJS.ProcessEnv } = {}
-): CatalogModel[] {
+export function mergeCatalogLayers(options: {
+  publicModels?: readonly CatalogModel[];
+  discoveredModels?: readonly CatalogModel[];
+  userModels?: readonly UserModelDefinition[];
+}): CatalogModel[] {
   const byId = new Map<string, CatalogModel>();
-  for (const model of PUBLIC_MODELS) {
+  // Lowest precedence: dynamically discovered Model garden entries.
+  for (const model of options.discoveredModels ?? []) {
     byId.set(model.id, model);
   }
-  const userModels = loadUserModels(options);
-  for (const userDef of userModels) {
+  // Curated public GA metadata enriches discovered entries with verified limits/descriptions.
+  for (const model of options.publicModels ?? PUBLIC_MODELS) {
+    byId.set(model.id, model);
+  }
+  // Highest precedence: user-local ~/.gemini-platform-bridge/models.json overrides.
+  for (const userDef of options.userModels ?? []) {
     byId.set(userDef.id, userModelToCatalogModel(userDef));
   }
   return [...byId.values()];
+}
+
+export function getMergedCatalog(
+  options: {
+    configDir?: string;
+    env?: NodeJS.ProcessEnv;
+    discoveredModels?: readonly CatalogModel[];
+  } = {}
+): CatalogModel[] {
+  const userModels = loadUserModels(options);
+  return mergeCatalogLayers({
+    publicModels: PUBLIC_MODELS,
+    discoveredModels: options.discoveredModels,
+    userModels,
+  });
 }
 
 export function resolveModel(

@@ -208,3 +208,25 @@ export function buildOpenAiMaasUrl(params: {
   const raw = `https://${host}/v1beta1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/endpoints/openapi/${params.path}`;
   return validatePlatformUrl(raw).toString();
 }
+
+export function buildPublisherModelsListUrl(params: {
+  location: string;
+  publisher: string;
+  pageSize?: number;
+  pageToken?: string;
+}): string {
+  const location = validateLocation(params.location);
+  const publisher = validatePublisher(params.publisher);
+  const host = getPlatformHost(location);
+  const url = new URL(
+    `https://${host}/v1beta1/publishers/${encodeURIComponent(publisher)}/models`
+  );
+  if (params.pageSize !== undefined) {
+    const bounded = Math.min(200, Math.max(1, Math.floor(params.pageSize)));
+    url.searchParams.set("pageSize", String(bounded));
+  }
+  if (params.pageToken) {
+    url.searchParams.set("pageToken", params.pageToken);
+  }
+  return validatePlatformUrl(url.toString()).toString();
+}
