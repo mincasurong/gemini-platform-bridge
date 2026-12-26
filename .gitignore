@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+application_default_credentials.json
+service-account*.json
+.DS_Store
+Thumbs.db
+.vertex-bridge/
