@@ -5,6 +5,14 @@
   "type": "module",
   "license": "MIT",
   "author": "Minsu Chang",
+  "homepage": "https://github.com/mincasurong/gemini-platform-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mincasurong/gemini-platform-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mincasurong/gemini-platform-bridge/issues"
+  },
   "engines": {
     "node": ">=20.0.0"
   },

@@ -36,6 +36,7 @@ export const ALLOWED_PUBLIC_MODEL_IDS = new Set([
 const ALLOWED_NON_MODEL_TOKENS = new Set([
   "gemini-platform",
   "gemini-platform-bridge",
+  "gemini-platform-bridge.git",
   "gemini-platform-runner",
   "gemini-runner",
   "claude-code",
