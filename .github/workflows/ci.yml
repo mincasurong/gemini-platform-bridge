@@ -44,6 +44,9 @@ jobs:
       - name: Build & test
         run: npm test
 
+      - name: Cross-protocol conformance & sub-2ms overhead benchmark
+        run: npm run benchmark
+
       - name: Security audit (zero vulnerabilities)
         run: npm audit --audit-level=low
 
