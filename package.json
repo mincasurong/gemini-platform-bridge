@@ -63,6 +63,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
     "check:confidentiality": "node scripts/check-confidentiality.mjs",
+    "benchmark": "npm run build && node scripts/benchmark-overhead.mjs",
     "verify": "npm run check:confidentiality && npm run typecheck && npm test"
   },
   "dependencies": {

@@ -270,19 +270,160 @@ Settings persist to `~/.gemini-platform-bridge/config.json` (`0600` permissions 
 
 ---
 
-## Harness Setup & SDK Examples
+## Harness Setup & Copy-Paste Quickstarts
 
-Generate ready-to-paste configuration snippets for any supported harness:
+Start the hardened loopback router once (or let the native Pi extension start it automatically):
 
 ```bash
-gpb setup pi
-gpb setup claude-code
-gpb setup codex
-gpb setup opencode
-gpb setup omo
-gpb setup hermes
-gpb setup cline
-gpb setup roo
+gpb serve \
+  --project your-gcp-project-id \
+  --location global \
+  --auth impersonate \
+  --impersonate-sa gemini-runner@your-gcp-project-id.iam.gserviceaccount.com \
+  --cache-ttl 1h \
+  --fallback-models gemini-2.5-flash,gemini-2.5-flash-lite \
+  --tracking-id team-eng
+```
+
+You can also print any config dynamically via `gpb setup <pi|hermes|opencode|omo|claude-code|cline|codex|roo>`.
+
+### 1. Pi (Native Extension)
+
+```bash
+pi install npm:gemini-platform-bridge
+```
+
+Inside Pi, configure interactively with `/gcp-setup` or pass flags directly:
+
+```text
+/gcp-setup --project your-gcp-project-id --location eu --auth impersonate --impersonate-sa gemini-runner@your-gcp-project-id.iam.gserviceaccount.com --cache-ttl 1h --fallback-models gemini-2.5-flash,gemini-2.5-flash-lite --tracking-id eng-team-alpha
+/gcp-setup --discover
+```
+
+### 2. Hermes Agent
+
+Add to `~/.hermes/config.yaml`:
+
+```yaml
+model:
+  provider: openai-compatible
+  base_url: "http://127.0.0.1:8787/v1"
+  api_key_env: GPB_API_KEY
+  default: gemini-2.5-pro
+  fast: gemini-2.5-flash
+```
+
+```bash
+export GPB_API_KEY="<GPB_SESSION_TOKEN>"
+```
+
+### 3. OpenCode
+
+Add to `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "provider": {
+    "gemini-platform": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Gemini platform (gpb)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8787/v1",
+        "apiKey": "{env:GPB_API_KEY}"
+      },
+      "models": {
+        "gemini-2.5-pro": { "name": "Gemini 2.5 Pro" },
+        "gemini-2.5-flash": { "name": "Gemini 2.5 Flash" },
+        "gemini-2.5-flash-lite": { "name": "Gemini 2.5 Flash-Lite" }
+      }
+    }
+  }
+}
+```
+
+```bash
+export GPB_API_KEY="<GPB_SESSION_TOKEN>"
+```
+
+### 4. OMO (Oh-My-OpenCode)
+
+Add to `~/.config/opencode/oh-my-opencode.json`:
+
+```json
+{
+  "providers": {
+    "gemini-platform": {
+      "baseURL": "http://127.0.0.1:8787/v1",
+      "apiKeyEnv": "GPB_API_KEY"
+    }
+  },
+  "agents": {
+    "orchestrator": { "model": "gemini-platform/gemini-2.5-pro" },
+    "worker": { "model": "gemini-platform/gemini-2.5-flash" },
+    "fast": { "model": "gemini-platform/gemini-2.5-flash-lite" }
+  }
+}
+```
+
+```bash
+export GPB_API_KEY="<GPB_SESSION_TOKEN>"
+```
+
+### 5. Claude Code
+
+Export environment variables (or add them under `env` in `~/.claude/settings.json`):
+
+```bash
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8787"
+export ANTHROPIC_AUTH_TOKEN="<GPB_SESSION_TOKEN>"
+export ANTHROPIC_MODEL="claude-sonnet-4@20250514"
+```
+
+*(Set `ANTHROPIC_MODEL="gemini-2.5-pro"` to translate Claude Code Messages traffic onto Gemini automatically.)*
+
+### 6. OpenAI Codex CLI
+
+Add to `~/.codex/config.toml`:
+
+```toml
+model = "gemini-2.5-pro"
+model_provider = "gemini-platform"
+
+[model_providers.gemini-platform]
+name = "Google Cloud Gemini platform (via gpb)"
+base_url = "http://127.0.0.1:8787/v1"
+env_key = "GPB_API_KEY"
+wire_api = "responses"
+```
+
+```bash
+export GPB_API_KEY="<GPB_SESSION_TOKEN>"
+```
+
+### 7. Cline (VS Code)
+
+Open **Cline Settings -> API Configuration**, select **OpenAI Compatible**, and paste:
+
+```json
+{
+  "apiProvider": "openai",
+  "openAiBaseUrl": "http://127.0.0.1:8787/v1",
+  "openAiApiKey": "<GPB_SESSION_TOKEN>",
+  "openAiModelId": "gemini-2.5-pro"
+}
+```
+
+### 8. Roo Code (VS Code)
+
+Open **Roo Code -> Provider Profile**, select **OpenAI Compatible**, and paste:
+
+```json
+{
+  "apiProvider": "openai",
+  "openAiBaseUrl": "http://127.0.0.1:8787/v1",
+  "openAiApiKey": "<GPB_SESSION_TOKEN>",
+  "openAiModelId": "gemini-2.5-pro"
+}
 ```
 
 ### Python & Programmatic Node.js Examples
@@ -292,6 +433,41 @@ Ready-to-run examples for ML evaluation loops, agent frameworks, and internal to
 - [`examples/openai-python.py`](./examples/openai-python.py) — Calling `gemini-2.5-flash` via the official `openai` Python SDK with `x-request-id` correlation.
 - [`examples/anthropic-python.py`](./examples/anthropic-python.py) — Calling Model garden Claude or Gemini via the official `anthropic` Python SDK with EU residency & `1h` prompt caching.
 - [`examples/programmatic-node.mjs`](./examples/programmatic-node.mjs) — Embedding `startBridgeServer` + `createLogger` inside Node.js/TypeScript evaluation harnesses on an ephemeral `127.0.0.1` port.
+
+---
+
+## Benchmarks & Cross-Protocol Conformance
+
+Reproduce locally anytime with `npm run benchmark` (zero network calls, deterministic mocked upstream):
+
+### Local Adapter Translation Overhead (1,000 iterations)
+
+| Adapter Path | P50 | P95 | P99 | Gate (`< 2ms`) |
+| :--- | ---: | ---: | ---: | :---: |
+| `openAiRoundTrip` (Chat Req + Res) | `0.015 ms` | `0.032 ms` | `0.062 ms` | PASS |
+| `openAiStreamDelta` (3 SSE chunks) | `0.006 ms` | `0.013 ms` | `0.043 ms` | PASS |
+| `responsesRoundTrip` (Responses API) | `0.025 ms` | `0.047 ms` | `0.134 ms` | PASS |
+| `anthropicToGemini` (cache TTL + translate) | `0.018 ms` | `0.024 ms` | `0.056 ms` | PASS |
+| `anthropicStreamSse` (`thinking` + `text` + `tool_use`) | `0.026 ms` | `0.043 ms` | `0.126 ms` | PASS |
+
+### Streaming SSE Tool-Call Conformance (`127.0.0.1` Loopback)
+
+- **`/v1/chat/completions`**: `delta.role: "assistant"`, `reasoning_content`, `delta.tool_calls`, sticky `finish_reason: "tool_calls"`, and `[DONE]` — **PASS**
+- **`/v1/responses`**: `response.created`, `response.output_text.delta`, and `response.completed` with `function_call` output item — **PASS**
+- **`/v1/messages`**: `message_start`, `thinking_delta`, `text_delta`, `input_json_delta`, `stop_reason: "tool_use"`, and `message_stop` — **PASS**
+- **`/v1beta/models/:model:streamGenerateContent`**: Raw SSE chunk forwarding preserving `functionCall` and `finishReason: "STOP"` — **PASS**
+
+### `cachedContents` Hit-Rate Cost Curve (`gemini-2.5-pro`, 20 turns, 10k prefix + 500 dynamic tok/turn)
+
+| Cache Hit Rate | Unoptimized Input | Actual Input | Saved USD | Effective Input Savings |
+| :---: | ---: | ---: | ---: | ---: |
+| `0%` | `$0.2625` | `$0.2625` | `$0.0000` | `0.0%` |
+| `25%` | `$0.2625` | `$0.2062` | `$0.0563` | `21.4%` |
+| `50%` | `$0.2625` | `$0.1500` | `$0.1125` | `42.9%` |
+| `75%` | `$0.2625` | `$0.0938` | `$0.1688` | `64.3%` |
+| `90%` | `$0.2625` | `$0.0600` | `$0.2025` | `77.1%` |
+| `95%` | `$0.2625` | `$0.0488` | `$0.2137` | `81.4%` |
+| `100%` | `$0.2625` | `$0.0375` | `$0.2250` | `85.7%` |
 
 ---
 

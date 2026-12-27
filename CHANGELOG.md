@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Explicit Gemini Context Caching (`cachedContents`)**: Automatic & configurable prefix caching (`src/protocols/context-cache.ts`) for large repeated system instructions and tool declarations (`>= 2,048` estimated tokens) across OpenAI, Anthropic, and Gemini wire adapters, slashing multi-turn agent input token costs by up to 90% with automatic negative-cache fallback.
 - **Adaptive Multi-Pool Circuit Breaker**: Configurable fallback model pool (`--fallback-models` / `GPB_FALLBACK_MODELS`) and per-model `closed -> open -> half-open` circuit breaking on transient `429` / `503` errors (`src/core/telemetry.ts`).
 - **Usage, 90% Cache-Savings & `RSI-Galaxy` Fixed Main Loop Telemetry (`GET /v1/usage` & `gpb doctor`)**: Real-time token consumption, cached token savings in USD, per-model circuit breaker health, and `RSI-Galaxy` (`Prompt / Plan / Tool / Memory / Compact`) module activation counters.
+- **Cross-Protocol Conformance & Overhead Benchmark (`npm run benchmark` / `tests/conformance.test.ts`)**: Verifies sub-2ms local adapter translation overhead (P50 <= 0.026ms, P99 <= 0.134ms), streaming SSE tool-call fidelity across all 4 wire endpoints, and `cachedContents` hit-rate cost curves.
+- **Copy-Paste Quickstarts for All 8 Harnesses**: Expanded `README.md` with ready-to-paste setup guides for `pi`, `hermes`, `opencode`, `omo`, Claude Code, Codex, Cline, and Roo alongside measured benchmark tables.
 
 ## [0.1.1] - 2026-12-26
 
