@@ -441,7 +441,7 @@ describe("hardened 127.0.0.1 loopback router end-to-end (mocked Gemini platform 
       assert.ok(capturedCalls[0]!.url.startsWith("https://eu-aiplatform.googleapis.com/"));
       assert.equal(
         capturedCalls[0]!.headers["x-goog-api-client"],
-        "gemini-platform-bridge/0.2.0 gpb-track/team-platform-qa"
+        "gemini-platform-bridge/0.2.1 gpb-track/team-platform-qa"
       );
       assert.ok(
         logLines.some((line) => line.includes('"requestId":"eval-trace-42"') && line.includes('"status":200'))

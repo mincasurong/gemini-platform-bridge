@@ -23,7 +23,7 @@ import {
   GeminiContextCacheManager,
 } from "./context-cache.js";
 
-export const PACKAGE_VERSION = "0.2.0";
+export const PACKAGE_VERSION = "0.2.1";
 
 export class UpstreamApiError extends Error {
   readonly status: number;

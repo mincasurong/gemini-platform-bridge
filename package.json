@@ -1,6 +1,6 @@
 {
   "name": "gemini-platform-bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Independent, security-hardened local protocol router and native Pi plugin for Google Cloud's Gemini platform (formerly Vertex AI).",
   "type": "module",
   "license": "MIT",
